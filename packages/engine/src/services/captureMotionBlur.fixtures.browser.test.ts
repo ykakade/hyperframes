@@ -236,6 +236,57 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
     CASE_TIMEOUT_MS,
   );
 
+  it.each(["filter", "capture"] as const)(
+    "blurs a mover inside a card that holds, and the card alone while it slides (%s)",
+    async (tier, ctx) => {
+      if (!supported) ctx.skip();
+      const f = fixture({
+        name: "nested-movers",
+        captureTier: false,
+        cardLeft: 20,
+        cardTop: 20,
+        cardStyle: "width:280px;height:140px;background:#204080",
+        cardContent:
+          '<div id="chip" style="position:absolute;left:20px;top:50px;width:40px;height:40px;background:#fff"></div>',
+        script: 'tl.to("#chip",{x:180,duration:0.4,ease:"none"},0.8);',
+      });
+      const size = { width: f.width, height: f.height };
+      const shots = async (blur: "on" | "off") => {
+        const page = await openFixture(browser, f.html(blur, tier), 1, size);
+        try {
+          return {
+            chipMoves: await captureFrame(page, 1),
+            allHold: await captureFrame(page, 0.7),
+            cardSlides: await captureFrame(page, 0.1),
+            report: await page.evaluate(() => (window as BlurWindow).__hfMotionBlur?.report()),
+          };
+        } finally {
+          await page.close();
+        }
+      };
+      const on = await shots("on");
+      const off = await shots("off");
+      const red = (shot: Rgba, x: number, y: number) => shot.data[(y * shot.width + x) * 4] ?? 0;
+
+      expect(on.report).toMatchObject({ tier, movers: 2, failedFrames: 0 });
+      // At 1 s the chip spans x=130..170 and crosses 10 px in the shutter: 5 px past each edge.
+      for (const x of [127, 172]) {
+        expect(red(off.chipMoves, x, 90)).toBe(32);
+        expect(red(on.chipMoves, x, 90)).toBeGreaterThan(40);
+        expect(red(on.chipMoves, x, 90)).toBeLessThan(200);
+      }
+      // The card around it keeps its sharp edge.
+      expect(red(on.chipMoves, 19, 90)).toBe(red(off.chipMoves, 19, 90));
+      expect(red(on.chipMoves, 21, 90)).toBe(red(off.chipMoves, 21, 90));
+      expect(Buffer.from(on.allHold.data).equals(Buffer.from(off.allHold.data))).toBe(true);
+      // While the card slides, its own edge smears.
+      const row = (shot: Rgba) =>
+        Buffer.from(shot.data.slice(30 * shot.width * 4, 31 * shot.width * 4));
+      expect(row(on.cardSlides).equals(row(off.cardSlides))).toBe(false);
+    },
+    CASE_TIMEOUT_MS,
+  );
+
   it("covers every failure class with a distinct fixture", () => {
     expect(new Set(FIXTURES.map((f) => f.name)).size).toBe(FIXTURES.length);
     expect(FIXTURES.length).toBeGreaterThanOrEqual(13);

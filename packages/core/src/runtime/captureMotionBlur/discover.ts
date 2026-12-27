@@ -2,18 +2,16 @@
  * Which elements to blur: the ones that move fast enough for a smear to show.
  *
  * One scan: candidates are elements whose inline style or SVG transform changes or that a CSS / WAAPI animation
- * moves; they must reach MIN_SPEED px/frame outside any 3D context (the redraw is 2D), and only
- * the outermost of nested candidates is kept. A large element that is see-through while it moves
- * (a sweep, a light leak) is no mover: its crop would carry the scene beneath it along its path.
+ * moves; they must reach MIN_SPEED px/frame outside any 3D context (the redraw is 2D). One inside
+ * another is kept if it is ever fast while the outer one holds. A large element that is see-through
+ * while it moves (a sweep, a light leak) is no mover: its crop would carry the scene beneath it.
  */
 
 import { isSvgGraphicsElement } from "../domRealm";
 import { isMover, type Mover } from "./mover";
 import { inkPad } from "./ink";
+import { MIN_SPEED, scheduleTurns } from "./nesting";
 import { individualIs3d } from "./pose";
-
-/** Under this peak speed (px per frame) a smear is invisible, so the element stays sharp. */
-const MIN_SPEED = 2;
 
 /** A box this share of the scene or more holds other content, whatever sits in it. */
 const LARGE_SHARE = 0.5;
@@ -45,6 +43,8 @@ export interface DiscoverOptions {
 
 export interface Discovery {
   movers: Mover[];
+  /** `movers` without the nested ones that have nothing to blur around time `t`. */
+  moversAt: (t: number) => Mover[];
   /** Every element whose pose changes at all; their transforms are never cached. */
   dynamic: Set<Element>;
   /** Px each mover's ink reaches past its box (shadows, glows), the largest seen. */
@@ -255,6 +255,7 @@ export function discoverMovers({
   const steps = scanSteps(durationSeconds, fps);
   const framesPerStep = frames / steps;
   const fast = new Set<Mover>();
+  const fastAt: Array<Set<Mover>> = [];
   const threeD = new Set<Mover>();
   const pads = new Map<Mover, number>();
   const measure = (el: Mover): void => {
@@ -290,11 +291,14 @@ export function discoverMovers({
     away.forEach((j, k) => {
       prev[j] = before[k];
     });
+    const fastNow = new Set<Mover>();
+    fastAt.push(fastNow);
     rects.forEach((box, j) => {
       const el = all[j];
       if (!el || edgeShift(el, prev[j], box) / framesPerStep < MIN_SPEED) return;
       if (!fast.has(el)) measure(el);
       fast.add(el);
+      fastNow.add(el);
       if (
         box &&
         largeArea > 0 &&
@@ -312,8 +316,9 @@ export function discoverMovers({
   const candidates = all.filter(
     (el) => fast.has(el) && !threeD.has(el) && !seeThrough.has(el) && !optedOut(el, scene),
   );
-  const movers = candidates.filter((el) => !candidates.some((o) => o !== el && o.contains(el)));
-  return { movers, dynamic, pads };
+  const { movers, moversNear } = scheduleTurns(candidates, fastAt);
+  const moversAt = (t: number): Mover[] => moversNear((t / durationSeconds) * steps);
+  return { movers, moversAt, dynamic, pads };
 }
 
 export interface ScanOptions extends Omit<DiscoverOptions, "seek"> {

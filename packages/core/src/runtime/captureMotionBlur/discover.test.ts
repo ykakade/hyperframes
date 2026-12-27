@@ -41,6 +41,47 @@ describe("discoverMovers", () => {
     expect(movers).toEqual([fast]);
   });
 
+  // A card rises in over the first half second, then holds while something inside it moves.
+  function cardScene(swipeFrom: number) {
+    const scene = document.createElement("div");
+    const card = element(scene, "card", 100);
+    const swipe = element(card, "swipe");
+    const x = (el: HTMLElement): number => parseFloat(el.style.transform.slice(11)) || 0;
+    swipe.getBoundingClientRect = () => {
+      const left = x(card) + x(swipe);
+      return { left, top: 0, right: left + 10, bottom: 10, width: 10, height: 10 } as DOMRect;
+    };
+    const progress = (t: number, from: number, over: number): number =>
+      Math.min(1, Math.max(0, (t - from) / over));
+    const seek = (t: number): void => {
+      card.style.transform = `translateX(${100 * progress(t, 0, 0.5)}px)`;
+      swipe.style.transform = `translateX(${392 * progress(t, swipeFrom, 0.3)}px)`;
+    };
+    seek(0);
+    return { scene, card, swipe, seek };
+  }
+
+  it("keeps a mover inside another one that holds while it moves", () => {
+    const { scene, card, swipe, seek } = cardScene(2);
+    const found = discoverMovers({ scene, durationSeconds: 3, fps: 30, seek });
+    const { movers, moversAt, pads } = found;
+    expect(movers).toEqual([card, swipe]);
+    expect(moversAt(0.2)).toEqual([card]);
+    expect(moversAt(2.1)).toEqual([card, swipe]);
+    expect(pads.has(swipe)).toBe(true);
+  });
+
+  it("leaves out a mover whose every move falls inside the outer one's", () => {
+    const { scene, card, seek } = cardScene(0.1);
+    expect(discoverMovers({ scene, durationSeconds: 3, fps: 30, seek }).movers).toEqual([card]);
+  });
+
+  it("keeps an opted-out card's subtree sharp even when the card holds", () => {
+    const { scene, card, seek } = cardScene(2);
+    card.setAttribute("data-motion-blur", "off");
+    expect(discoverMovers({ scene, durationSeconds: 3, fps: 30, seek }).movers).toEqual([]);
+  });
+
   it("hands the fast elements to onFast at every step, with the pose of that step applied", () => {
     const { scene, fast, seek } = setup();
     const seen: Array<[number, boolean, string]> = [];
@@ -392,6 +433,24 @@ describe("scanMovers", () => {
     // Step 0 matches (0 px), step 1 differs (10 px vs 0 px): stops immediately instead of 31 steps.
     expect(quietSeeks.length).toBeLessThanOrEqual(4);
     expect(toggled).toBe(false);
+  });
+
+  it("turns readEvents on when a callback moves only the mover inside a held one", () => {
+    const scene = document.createElement("div");
+    const card = element(scene, "card", 100);
+    const swipe = element(card, "swipe");
+    const res = scanMovers({
+      scene,
+      durationSeconds: 2,
+      fps: 30,
+      events: true,
+      seek: (t, suppress) => {
+        card.style.transform = `translateX(${300 * Math.min(t, 0.5)}px)`;
+        if (!suppress) swipe.style.transform = `translateX(${300 * Math.max(0, t - 1)}px)`;
+      },
+    });
+    expect(res.movers).toEqual([card, swipe]);
+    expect(res.readEvents).toBe(true);
   });
 
   it("skips the quiet pass when the loud scan finds no movers", () => {

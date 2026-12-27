@@ -140,6 +140,7 @@ export function createFilterTier(
   const readSeek = (t: number): void => measure(t, !readEvents);
   let defs: SVGSVGElement | null = null;
   let movers: Mover[] = [];
+  let moversAt: HandedOffScan["discovery"]["moversAt"] = () => [];
   let fixedHolders = new Set<Mover>();
   let pads = new Map<Mover, number>();
   let reader: ReturnType<typeof createPoseReader> | null = null;
@@ -156,6 +157,7 @@ export function createFilterTier(
     scanned = next.timeline;
     readEvents = next.readEvents;
     movers = next.discovery.movers;
+    moversAt = next.discovery.moversAt;
     fixedHolders = new Set(movers.filter(holdsFixedChild));
     pads = next.discovery.pads;
     fingerprint = next.fingerprint;
@@ -183,7 +185,7 @@ export function createFilterTier(
     });
     applyDiscovery({
       timeline,
-      discovery: { movers: found.movers, dynamic: found.dynamic, pads: found.pads },
+      discovery: found,
       readEvents: found.readEvents,
       fingerprint: compositionFingerprint(root, found.movers, coverage.covered),
       scanMs: Math.round(performance.now() - s0),
@@ -236,11 +238,12 @@ export function createFilterTier(
     const poseReader = reader;
     const read = whileCallbacksMuted(host, readEvents, () =>
       readMoverFrames({
-        movers,
+        movers: moversAt(t),
         reader: poseReader,
         seek: readSeek,
         restore: readEvents ? undefined : host.holdFrame?.(),
         t,
+        fps: host.fps,
         reads: engineMode ? RENDER_READS : PREVIEW_READS,
         ...shutterTimes(config.shutterDeg, config.phaseDeg, host.fps),
         taps: engineMode ? COPIES : previewCopies,

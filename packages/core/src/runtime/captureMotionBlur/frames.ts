@@ -4,6 +4,7 @@ import { isSvgGraphicsElement } from "../domRealm";
 import { svgInkMetrics, svgBorderBox } from "./ink";
 import type { Mover } from "./mover";
 import type { MoverFrame } from "./composite";
+import { moversOfFrame, visibleSmear } from "./nesting";
 import {
   type Affine,
   type createPoseReader,
@@ -11,6 +12,8 @@ import {
   autoTaps,
   corners,
   invert,
+  multiply,
+  sweep,
   tapsFromReads,
   translate,
 } from "./pose";
@@ -161,6 +164,7 @@ export interface FrameRequest {
   seek: (t: number) => void;
   restore?: (t: number) => void;
   t: number;
+  fps: number;
   /** Pose reads across the shutter; the taps between them are interpolated. */
   reads: number;
   shutterSeconds: number;
@@ -194,6 +198,24 @@ function cropMetrics(el: Mover, pose: Affine, req: FrameRequest) {
   return svgInkMetrics(pad, pose, req.frameW, req.frameH);
 }
 
+interface PosePath {
+  reads: Affine[];
+  now: Affine;
+}
+
+function smearWithOuterHeld(el: Mover, path: PosePath, outer: PosePath | undefined): number {
+  const [x0, y0, x1, y1] = isSvgGraphicsElement(el)
+    ? graphicBox(el)
+    : [0, 0, el.offsetWidth, el.offsetHeight];
+  const held: Affine[] = [];
+  for (const [j, pose] of path.reads.entries()) {
+    const back = outer ? invert(outer.reads[j] ?? outer.now) : IDENTITY;
+    if (!back) return 0;
+    held.push(translate(multiply(multiply(outer?.now ?? IDENTITY, back), pose), x0, y0));
+  }
+  return sweep(held, x1 - x0, y1 - y0, 0, 0).travel;
+}
+
 export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: MoverFrame[] } {
   const { reader: r, shutterSeconds: shutter, t, reads, seek } = req;
   const visible = req.movers.filter(
@@ -203,21 +225,33 @@ export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: Move
   if (visible.length === 0 || shutter <= 0) return { els: [], frames: [] };
   r.newFrame();
   const start = t + req.phaseSeconds;
-  const poses = visible.map((): Affine[] => []);
+  const paths = new Map<Mover, PosePath>(
+    visible.map((el) => [el, { reads: [], now: IDENTITY }] as const),
+  );
   for (let j = 0; j < reads; j++) {
     seek(Math.max(0, start + (j / (reads - 1)) * shutter));
     r.reset();
-    visible.forEach((el, i) => poses[i]?.push(r.pose(el)));
+    for (const [el, path] of paths) path.reads.push(r.pose(el));
   }
   (req.restore ?? seek)(t);
   r.reset();
-  const frames = visible.map((el, i) => {
+  for (const [el, path] of paths) path.now = r.pose(el);
+  const openFrames = (Math.max(0, start + shutter) - Math.max(0, start)) * req.fps;
+  const els = moversOfFrame(
+    visible,
+    (el, outer) => {
+      const path = paths.get(el);
+      return path ? smearWithOuterHeld(el, path, outer ? paths.get(outer) : undefined) : 0;
+    },
+    visibleSmear(openFrames),
+  );
+  const frames = els.map((el) => {
     const [x0, y0, x1, y1] = isSvgGraphicsElement(el)
       ? graphicBox(el)
       : req.scene
         ? contentBox(el, r, req.scene, req.frameW)
         : [0, 0, el.offsetWidth, el.offsetHeight];
-    const pose = r.pose(el);
+    const { reads: posesRead, now: pose } = paths.get(el) ?? { reads: [IDENTITY], now: IDENTITY };
     const { sx, sy, px, py } = cropMetrics(el, pose, req);
     const w = (x1 - x0 + 2 * px) * sx;
     const h = (y1 - y0 + 2 * py) * sy;
@@ -228,7 +262,7 @@ export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: Move
       if (sx === 1 && sy === 1) return shifted;
       return { ...shifted, a: m.a / sx, b: m.b / sx, c: m.c / sy, d: m.d / sy };
     };
-    const path = (poses[i] ?? [IDENTITY]).map(grow);
+    const path = posesRead.map(grow);
     return {
       w,
       h,
@@ -241,5 +275,5 @@ export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: Move
     };
   });
   r.reset();
-  return { els: visible, frames };
+  return { els, frames };
 }

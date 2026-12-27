@@ -182,6 +182,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
   ].join("\n");
 
   let movers: Mover[] = [];
+  let moversAt: HandedOffScan["discovery"]["moversAt"] = () => [];
   let pads = new Map<Mover, number>();
   let reader: ReturnType<typeof createPoseReader> | null = null;
   let pending: Job | null = null;
@@ -282,13 +283,14 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     scanDefect = defects.result();
     faceNow = defects.facesNow;
     movers = found.movers;
+    moversAt = found.moversAt;
     pads = found.pads;
     fingerprint = compositionFingerprint(root, movers, coverage.covered);
     reader = createPoseReader(root, found.dynamic);
     scanMs = Math.round(performance.now() - s0);
     lastScan = {
       timeline: scannedTimeline,
-      discovery: { movers: found.movers, dynamic: found.dynamic, pads: found.pads },
+      discovery: found,
       readEvents,
       fingerprint,
       scanMs,
@@ -300,11 +302,12 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     const poseReader = reader;
     return whileCallbacksMuted(host, readEvents, () =>
       readMoverFrames({
-        movers,
+        movers: moversAt(t),
         reader: poseReader,
         seek: readSeek,
         restore: readEvents ? undefined : host.holdFrame?.(),
         t,
+        fps: host.fps,
         reads,
         ...shutterTimes(config.shutterDeg, config.phaseDeg, host.fps),
         taps: config.samples,

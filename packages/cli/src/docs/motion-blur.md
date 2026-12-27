@@ -13,6 +13,8 @@ Fast-moving elements get a shutter smear along their path. It is opt-in: nothing
 
 The same attributes drive the browser editor preview and `hyperframes render`.
 
+When one mover sits inside another, the outer one is blurred while it moves; while it holds, the movers inside it are.
+
 ## Two ways it is drawn
 
 - `filter` puts an SVG filter on each mover. Works in any Chrome; cost varies by film (one with 77 movers took about 2.9 times the CPU of no blur and 1.75 times `capture`'s; the cause was not isolated); turns and zooms are only softened. `auto` draws with it. It cuts off `::before`/`::after` content outside a mover's box, gives a mover's own `clip-path` or mask hard edges, makes a `position: fixed` child of a mover that moves via `left` jump, lets a `:last-child` selector match the `<svg>` it adds to the root, draws a visibility toggle inside the shutter at full strength, and differs from the oracle for `backdrop-filter` on a mover.

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readMoverFrames, shutterTimes } from "./frames";
-import { type Affine, IDENTITY, createPoseReader, translate } from "./pose";
+import { type Affine, IDENTITY, createPoseReader, multiply, translate } from "./pose";
 
 /** Fixed layout for jsdom: an element's offset box and its client rect. */
 function laidOut(el: HTMLElement, w: number, h: number, rect: [number, number, number, number]) {
@@ -36,6 +36,7 @@ function read(mover: HTMLElement, scene: HTMLElement, pose: Affine) {
     reader: stubReader(() => pose),
     seek: () => {},
     t: 0.5,
+    fps: 30,
     reads: 2,
     shutterSeconds: 1 / 45,
     taps: 4,
@@ -81,6 +82,7 @@ describe("readMoverFrames", () => {
         x = t;
       },
       t: 0.5,
+      fps: 30,
       reads: 2,
       shutterSeconds: 1 / 45,
       taps: 4,
@@ -109,6 +111,7 @@ describe("readMoverFrames", () => {
       reader: stubReader(() => pose),
       seek: () => {},
       t: 0.5,
+      fps: 30,
       reads: 2,
       shutterSeconds: 1 / 45,
       taps: 4,
@@ -173,6 +176,7 @@ describe("readMoverFrames", () => {
       reader: stubReader(() => (off() ? unrotated : rotated)),
       seek: () => {},
       t: 0.5,
+      fps: 30,
       reads: 2,
       shutterSeconds: 1 / 45,
       taps: 4,
@@ -207,6 +211,7 @@ describe("readMoverFrames", () => {
       reader: stubReader(() => (off() ? unrotated : rotated)),
       seek: () => {},
       t: 0.5,
+      fps: 30,
       reads: 2,
       shutterSeconds: 1 / 45,
       taps: 4,
@@ -237,6 +242,87 @@ describe("readMoverFrames", () => {
   });
 });
 
+describe("readMoverFrames with one mover inside another", () => {
+  beforeEach(() => textRects(() => [0, 0, 0, 0]));
+  afterEach(() => {
+    RANGE_STUBS.forEach((k, i) => {
+      (Range.prototype as unknown as Record<string, unknown>)[k] = realRange[i];
+    });
+  });
+
+  /** Ids blurred at 1 s; `card` and the `strip` inside it are posed per time by `poses`. */
+  function blurredAt1s(
+    poses: { card: (t: number) => Affine; strip: (t: number) => Affine },
+    shutterDeg = 240,
+  ) {
+    const scene = document.createElement("div");
+    const card = scene.appendChild(document.createElement("div"));
+    const strip = card.appendChild(document.createElement("div"));
+    card.id = "card";
+    strip.id = "strip";
+    laidOut(scene, 1920, 1080, [0, 0, 1920, 1080]);
+    laidOut(card, 400, 300, [0, 0, 400, 300]);
+    laidOut(strip, 200, 100, [0, 0, 200, 100]);
+    let now = 0;
+    const { els, frames } = readMoverFrames({
+      movers: [card, strip],
+      reader: {
+        ...stubReader(() => IDENTITY),
+        pose: (el) => (el === card ? poses.card(now) : multiply(poses.card(now), poses.strip(now))),
+      },
+      seek: (t) => {
+        now = t;
+      },
+      t: 1,
+      fps: 30,
+      reads: 8,
+      ...shutterTimes(shutterDeg, null, 30),
+      taps: 4,
+      frameW: 1920,
+      frameH: 1080,
+      scene,
+    });
+    return { ids: els.map((el) => el.id), frames };
+  }
+  // Px per frame at 30 fps.
+  const sliding = (speed: number) => (t: number) => translate(IDENTITY, speed * 30 * (t - 1), 0);
+  const held = () => IDENTITY;
+
+  it("blurs the strip along its own path while the card holds", () => {
+    const { ids, frames } = blurredAt1s({ card: held, strip: sliding(30) });
+    expect(ids).toEqual(["strip"]);
+    expect(frames).toHaveLength(1);
+    const xs = frames[0]?.taps.map((m) => m.e) ?? [];
+    // 240 degrees of 30 px/frame is 20 px; four taps sit in the middle of its quarters.
+    expect((xs[3] ?? 0) - (xs[0] ?? 0)).toBeCloseTo(15, 5);
+  });
+
+  it("blurs only the card while it slides, whatever the strip does", () => {
+    expect(blurredAt1s({ card: sliding(30), strip: sliding(-30) }).ids).toEqual(["card"]);
+    expect(blurredAt1s({ card: sliding(30), strip: held }).ids).toEqual(["card"]);
+  });
+
+  it("lets the strip blur in a card that only drifts, at any shutter angle", () => {
+    for (const shutter of [90, 240, 720])
+      expect(blurredAt1s({ card: sliding(1), strip: sliding(30) }, shutter).ids).toEqual(["strip"]);
+  });
+
+  it("does not take a slow turn of the card for a move of the strip in it", () => {
+    const turn = (t: number): Affine => {
+      const a = 0.004 * 30 * (t - 1);
+      return { a: Math.cos(a), b: Math.sin(a), c: -Math.sin(a), d: Math.cos(a), e: 0, f: 0 };
+    };
+    // 1000 px from the pivot the strip crosses 4 px a frame, all of it the card's turn.
+    const far = () => translate(IDENTITY, 1000, 0);
+    expect(blurredAt1s({ card: turn, strip: far }).ids).toEqual(["card"]);
+  });
+
+  it("leaves the blur with a card scaled to nothing during the shutter", () => {
+    const flat = (t: number): Affine => ({ ...IDENTITY, a: t < 1 ? 0 : 0.001, d: 0 });
+    expect(blurredAt1s({ card: flat, strip: sliding(30) }).ids).toEqual(["card"]);
+  });
+});
+
 /** The times a frame's pose reads land on, for a shutter of `shutterDeg` at 30 fps. */
 function readTimes(t: number, shutterDeg: number, phaseDeg: number | null, reads = 8): number[] {
   const scene = document.createElement("div");
@@ -248,6 +334,7 @@ function readTimes(t: number, shutterDeg: number, phaseDeg: number | null, reads
     seek: (at) => times.push(at),
     restore: () => undefined,
     t,
+    fps: 30,
     reads,
     ...shutterTimes(shutterDeg, phaseDeg, 30),
     taps: 4,
