@@ -1239,7 +1239,7 @@ describe("restore of named files", () => {
   const SCORE = "compositions/score.html";
   const HOOK = "compositions/hook.html";
 
-  /** Two rounds over two scenes; `added.html` first appears in round 2. */
+  /** Two rounds over two scenes; the second round also adds a file. */
   async function rounds() {
     const p = await project({ "index.html": "main", [SCORE]: "score 0", [HOOK]: "hook 0" });
     const first = await change(p.history, you, "Round 1", () => {
