@@ -22,6 +22,8 @@ Requires: Docker installed and running.
 - `--crf` — Override encoder CRF (mutually exclusive with `--video-bitrate`)
 - `--video-bitrate` — Target video bitrate such as `10M` (mutually exclusive with `--crf`)
 - `--keyframe-interval` — MP4 only: a keyframe at least every N seconds (default: encoder's choice)
+- `--start`, `--end` — Render only the seconds between them, as a clip that starts at 0
+- `--splice-into` — MP4 only: an earlier render of this film. Writes the whole film with only the `--start`/`--end` part rendered again, widened to that file's keyframes. Keeps its audio and every other frame, so changes outside the part are missed. Use the same encoder options as the earlier render
 - `--max-bitrate` — MP4 only: peak video bitrate cap such as `8M`, kept alongside the quality target (default: uncapped)
 - `--buffer-size` — MP4 only: buffer for `--max-bitrate`, such as `16M` (default: twice `--max-bitrate`)
 - `--vp9-cpu-used` — WebM VP9 speed/quality tradeoff (`-8` to `8`, default: `4`). Higher values encode faster with larger output / quality tradeoff.

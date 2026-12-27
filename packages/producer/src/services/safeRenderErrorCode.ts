@@ -23,6 +23,7 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
   "SOURCE_URL_REFUSED",
   "INVALID_SOURCE_ETAG",
   "LINKED_FILE_NEEDED_WHOLE",
+  "SPLICE_MISMATCH",
 ]);
 
 const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
@@ -35,6 +36,7 @@ const WHO_AND_RETRY_BY_CODE = new Map<string, WhoAndRetry>([
   ["SOURCE_FILE_MISSING", { owner: "user", retryable: false, trueUnderAnyWrapper: true }],
   ["SOURCE_URL_REFUSED", { owner: "system", retryable: false, trueUnderAnyWrapper: true }],
   ["LINKED_FILE_NEEDED_WHOLE", { owner: "user", retryable: false, trueUnderAnyWrapper: true }],
+  ["SPLICE_MISMATCH", { owner: "user", retryable: false }],
   ["PAGE_ASSET_NOT_READY", { retryable: true, trueUnderAnyWrapper: true }],
 ]);
 

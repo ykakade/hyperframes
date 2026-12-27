@@ -122,6 +122,21 @@ describe("RenderRequest", () => {
     ).toThrow(/takes its range from renderSpan/);
   });
 
+  it("carries spliceInto into the local render config, and refuses it without a range or for another format", () => {
+    const value = request();
+    const options = { ...value.options, format: "mp4", spliceInto: "/films/a.mp4" };
+    const range = { startSeconds: 1, endSeconds: 2 };
+    const parsed = parseRenderRequest({ ...value, options: { ...options, range } });
+    expect(renderConfigFromRequest(parsed)).toMatchObject({ spliceInto: "/films/a.mp4", range });
+    const refuses = (change: object, reason: RegExp) =>
+      expect(() => parseRenderRequest({ ...value, options: { ...options, ...change } })).toThrow(
+        reason,
+      );
+    refuses({}, /needs a range/);
+    refuses({ range, format: "webm" }, /MP4 only/);
+    refuses({ range, spliceInto: "" }, /path of an earlier MP4/);
+  });
+
   it("carries expectedOutputDimensions through the in-process and distributed adapters, and refuses invalid dimensions", () => {
     const value = request();
     value.options.expectedOutputDimensions = { width: 1280, height: 720 };

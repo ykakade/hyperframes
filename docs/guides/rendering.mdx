@@ -165,6 +165,29 @@ the cap holds per chunk, so a join can burst up to one buffer.
 npx hyperframes render --keyframe-interval 2 --max-bitrate 8M --output delivery.mp4
 ```
 
+### Re-render one part
+
+After a small edit, `--splice-into` renders only the part you changed and puts it
+into an MP4 you rendered before:
+
+```bash
+npx hyperframes render --keyframe-interval 1 --output film.mp4
+# edit the scene between 20 and 30 seconds, then:
+npx hyperframes render --keyframe-interval 1 --start 20 --end 30 --splice-into film.mp4 --output film-v2.mp4
+```
+
+The output is the whole film. Frames outside the part are copied without another
+encode, and so is the audio of the earlier file.
+
+- **You pick the part.** An edit that also changes other scenes, or any audio, is
+  missed there. Render the whole film when you are not sure.
+- **Cuts land on keyframes.** The part grows to the nearest keyframes of the earlier
+  file. By default they can be several seconds apart; `--keyframe-interval 1` on the
+  first render keeps the part small.
+- **The earlier file must match.** The render stops if its size, frame rate or length
+  differs from the film, or if it was encoded with other settings. Pass the same
+  `--quality`, `--crf` and other encoder options both times.
+
 ```bash
 # Faster review version
 npx hyperframes render --quality draft --output review.mp4

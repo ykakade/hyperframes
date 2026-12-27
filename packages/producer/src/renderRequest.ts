@@ -22,6 +22,7 @@ import {
 import type { ProducerLogger } from "./logger.js";
 import type { RenderConfig } from "./services/renderOrchestrator.js";
 import type { RenderRange } from "./services/render/frameWindow.js";
+import { assertSpliceOptions } from "./services/render/spliceVideo.js";
 import type { DistributedRenderConfig } from "./services/distributed/plan.js";
 import {
   validateDistributedRenderConfig,
@@ -74,6 +75,7 @@ export interface RenderRequestOptions {
   chromaSubsampling?: RenderConfig["chromaSubsampling"];
   pageMotionBlur?: RenderConfig["pageMotionBlur"];
   range?: RenderRange;
+  spliceInto?: string;
   variables?: Record<string, unknown>;
   strictVariables?: boolean;
   expectedOutputDimensions?: ExpectedOutputDimensions;
@@ -236,6 +238,11 @@ function assertRequestRange(options: Record<string, unknown>): void {
       "Render request range must be { startSeconds, endSeconds? } in seconds, end after start",
     );
   }
+  if (options.spliceInto === undefined) return;
+  if (typeof options.spliceInto !== "string" || options.spliceInto === "") {
+    throw new Error("Render request spliceInto must be the path of an earlier MP4");
+  }
+  assertSpliceOptions(options);
 }
 
 function assertRequestOptionObjects(options: Record<string, unknown>): void {

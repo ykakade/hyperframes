@@ -75,6 +75,10 @@ const INPUT_SITES: Record<string, Site[]> = {
     own("the mix the render wrote"),
   ],
   "producer/src/services/render/audioTruePeak.ts": [own("the audio the render wrote")],
+  "producer/src/services/render/spliceVideo.ts": [
+    carried("...MP4_ONLY", 'const MP4_ONLY = localContainerInputArgs("mov");'),
+    carried("...MP4_ONLY", 'const MP4_ONLY = localContainerInputArgs("mov");'),
+  ],
   "producer/src/services/render/stages/captureHdrResources.ts": [SHARED, SHARED, SHARED],
   "producer/src/services/render/stages/gifEncodeArgs.ts": [
     own("captured frames"),

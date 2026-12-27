@@ -58,6 +58,13 @@ describe("renderOptionsFromPlan", () => {
     expect(on.variables).toEqual({ title: "x" });
   });
 
+  it("carries --splice-into from the plan into the render options", () => {
+    const film = join(projectDir, "film.mp4");
+    writeFileSync(film, "film");
+    const plan = createRenderPlan({ dir: projectDir, start: "1", "splice-into": film });
+    expect(renderOptionsFromPlan(plan, undefined, undefined).spliceInto).toBe(film);
+  });
+
   it("carries --strict-variables from the plan into single and batch render options", () => {
     const off = renderOptionsFromPlan(createRenderPlan({ dir: projectDir }), undefined, undefined);
     expect(off.strictVariables).toBe(false);

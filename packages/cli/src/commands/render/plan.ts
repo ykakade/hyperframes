@@ -90,6 +90,7 @@ export interface RenderCommandArgs {
   end?: string;
   "video-bitrate"?: string;
   "keyframe-interval"?: string;
+  "splice-into"?: string;
   "max-bitrate"?: string;
   "buffer-size"?: string;
   "prores-profile"?: string;
@@ -181,6 +182,7 @@ export interface RenderPlan {
   videoBitrate?: string;
   keyframeIntervalSeconds?: number;
   range?: RenderRange;
+  spliceInto?: string;
   proresProfile?: ProresProfile;
   maxBitrate?: string;
   bufferSize?: string;
@@ -243,6 +245,29 @@ function parseRenderRange(args: Pick<RenderCommandArgs, "start" | "end">): Rende
     failUsage();
   }
   return { startSeconds, endSeconds };
+}
+
+function parseSpliceInto(
+  args: Pick<RenderCommandArgs, "splice-into" | "start" | "end" | "docker" | "batch">,
+  format: RenderFormat,
+): string | undefined {
+  const raw = args["splice-into"];
+  if (raw === undefined) return undefined;
+  const refuse = (message: string, hint?: string): never => {
+    errorBox("Invalid splice-into", message, hint);
+    failUsage();
+  };
+  if (args.start === undefined && args.end === undefined) {
+    refuse("--splice-into needs --start, --end or both: the part of the film to render again.");
+  }
+  if (format !== "mp4") refuse(`--splice-into works with MP4 only, not ${format}.`);
+  if (args.docker) refuse("--splice-into cannot be combined with --docker.");
+  if (args.batch) refuse("--splice-into cannot be combined with --batch.");
+  const path = resolve(raw);
+  if (raw.trim() === "" || !statSync(path, { throwIfNoEntry: false })?.isFile()) {
+    refuse(`No file at "${raw}".`, "Pass the MP4 an earlier render of this film wrote.");
+  }
+  return path;
 }
 
 function positiveInteger(raw: string, title: string, message: string, min = 1): number {
@@ -626,6 +651,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
   }
 
   const range = parseRenderRange(args);
+  const spliceInto = parseSpliceInto(args, format);
   const quiet = args.quiet ?? false;
   const batchJson = args.json ?? false;
   return Object.freeze({
@@ -678,6 +704,7 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
     videoBitrate,
     ...delivery,
     range,
+    spliceInto,
     chromaSubsampling,
     hdrMode: args.sdr ? "force-sdr" : args.hdr ? "force-hdr" : "auto",
     pageSideCompositing: args["page-side-compositing"] !== false,

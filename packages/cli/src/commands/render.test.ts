@@ -1521,6 +1521,25 @@ describe("renderLocal browser GPU config", () => {
     });
   });
 
+  it("hands --splice-into to the render job with its range", async () => {
+    await renderLocal(PROJECT_DIR, "/tmp/film-v2.mp4", {
+      fps: { num: 30, den: 1 },
+      quality: "standard",
+      format: "mp4",
+      gpu: false,
+      browserGpuMode: "software",
+      hdrMode: "auto",
+      quiet: true,
+      range: { startSeconds: 2, endSeconds: 4 },
+      spliceInto: "/tmp/film.mp4",
+    });
+
+    expect(producerState.createdJobs[0]).toMatchObject({
+      range: { startSeconds: 2, endSeconds: 4 },
+      spliceInto: "/tmp/film.mp4",
+    });
+  });
+
   it("forwards format: hls and hlsSegmentSeconds through to createRenderJob", async () => {
     await renderLocal(PROJECT_DIR, "/tmp/stream", {
       fps: { num: 30, den: 1 },
@@ -2912,5 +2931,18 @@ describe("renderedDurationSeconds", () => {
     expect(
       renderedDurationSeconds({ totalFrames: 0, fps: 30, compositionDurationSeconds: 4 }),
     ).toBe(4);
+  });
+
+  it("reports the whole film for a splice, whose output is the whole film", () => {
+    const perf = { totalFrames: 30, fps: 30, compositionDurationSeconds: 4 };
+    expect(renderModule.renderedDurationSeconds(perf, 120)).toBe(4);
+  });
+});
+
+describe("spliceSummary", () => {
+  it("names the part rendered and says the rest came from the earlier file", () => {
+    const text = renderModule.spliceSummary("/films/a.mp4", { startFrame: 250, endFrame: 500 }, 30);
+    expect(text).toContain("Rendered 8.33s to 16.67s again");
+    expect(text).toContain("all audio are from /films/a.mp4");
   });
 });

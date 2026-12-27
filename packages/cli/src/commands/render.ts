@@ -316,6 +316,13 @@ export default defineCommand({
       type: "string",
       description: "Render up to this second of the film (default: the end).",
     },
+    "splice-into": {
+      type: "string",
+      description:
+        "MP4 only. An earlier render of this film: write that file again with only the --start/--end part " +
+        "re-rendered, widened to the file's keyframes. Its audio and every other frame are kept, so changes " +
+        "outside the part are missed.",
+    },
     "video-bitrate": {
       type: "string",
       description:
@@ -683,6 +690,8 @@ export interface RenderOptions {
   videoBitrate?: string;
   keyframeIntervalSeconds?: number;
   range?: RenderRange;
+  /** An earlier MP4 of the film that takes the re-rendered `range`. */
+  spliceInto?: string;
   proresProfile?: ProresProfile;
   maxBitrate?: string;
   bufferSize?: string;
@@ -1372,6 +1381,7 @@ async function executeLocalRender(
       keepSegments: options.keepSegments,
       strictness: options.bestEffort === false ? "strict" : "best-effort",
       range: options.range,
+      spliceInto: options.spliceInto,
     },
   });
   const job = producer.createRenderJob(
@@ -1451,8 +1461,10 @@ async function executeLocalRender(
       format: options.format,
       perf: job.perfSummary,
       requestedGpuMode: options.browserGpuMode,
+      splicedFilmFrames: job.splicedFilmFrames,
     }),
   );
+  runPostRenderStep("printSpliceSummary", () => printSpliceSummary(options, job));
   runPostRenderStep("warnIfWebmAlphaDropped", () =>
     warnIfWebmAlphaDropped(outputPath, options.format, options.quiet),
   );
@@ -1466,7 +1478,7 @@ async function executeLocalRender(
   }
   if (options.exitAfterComplete && !options.embedded) scheduleCliExit();
   const durationMs = job.perfSummary
-    ? Math.round(renderedDurationSeconds(job.perfSummary) * 1000)
+    ? Math.round(renderedDurationSeconds(job.perfSummary, job.splicedFilmFrames) * 1000)
     : undefined;
   const outcome =
     job.outcome === "completed_with_warnings" ? "completed_with_warnings" : "completed";
@@ -2254,16 +2266,39 @@ export function wantsDesktopHint(options: Pick<RenderOptions, "desktopHint">): b
   return options.desktopHint !== false;
 }
 
-/** Length of what was rendered: the --start/--end range when one was given, not the whole film. */
+/** Length of the output: the --start/--end range when one was given, the whole film for a splice. */
 export function renderedDurationSeconds(
   perf: Pick<RenderPerfSummary, "totalFrames" | "fps" | "compositionDurationSeconds">,
+  splicedFilmFrames?: number,
 ): number {
-  return perf.fps > 0 && perf.totalFrames > 0
-    ? perf.totalFrames / perf.fps
-    : perf.compositionDurationSeconds;
+  const frames = splicedFilmFrames ?? perf.totalFrames;
+  return perf.fps > 0 && frames > 0 ? frames / perf.fps : perf.compositionDurationSeconds;
+}
+
+/** What a splice rendered again, and what it left as it was in the earlier file. */
+export function spliceSummary(
+  basePath: string,
+  window: { startFrame: number; endFrame: number },
+  fps: number,
+): string {
+  const seconds = (frame: number) => `${(frame / fps).toFixed(2)}s`;
+  return (
+    `Rendered ${seconds(window.startFrame)} to ${seconds(window.endFrame)} again. ` +
+    `Every other frame and all audio are from ${basePath}: a change there needs a full render.`
+  );
+}
+
+function printSpliceSummary(
+  options: Pick<RenderOptions, "spliceInto" | "quiet" | "fps">,
+  job: Pick<RenderJob, "frameWindow">,
+): void {
+  if (!options.spliceInto || !job.frameWindow || options.quiet) return;
+  const summary = spliceSummary(options.spliceInto, job.frameWindow, fpsToNumber(options.fps));
+  console.log("   " + terminalText(summary));
 }
 
 function printRenderComplete(input: {
+  splicedFilmFrames?: number;
   outputPath: string;
   projectDir: string;
   /** Print the desktop-app line: a delivered render, never a draft or a batch row. */
@@ -2275,13 +2310,13 @@ function printRenderComplete(input: {
   requestedGpuMode?: "auto" | "hardware" | "software";
 }): void {
   if (input.quiet) return;
-  const { outputPath, elapsedMs, perf } = input;
+  const { outputPath, elapsedMs, perf, splicedFilmFrames } = input;
   const { fileSize, isDirectory } = readOutputFootprint(outputPath);
   const detail = formatRenderSummaryDetail({
     elapsedMs,
-    outputDurationSeconds: perf ? renderedDurationSeconds(perf) : undefined,
+    outputDurationSeconds: perf ? renderedDurationSeconds(perf, splicedFilmFrames) : undefined,
     isDirectory,
-    frameCount: perf?.totalFrames,
+    frameCount: splicedFilmFrames ?? perf?.totalFrames,
     playlistDirectory: input.format === "hls",
   });
   console.log("");

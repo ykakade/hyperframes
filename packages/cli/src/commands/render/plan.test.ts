@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, parse, resolve } from "node:path";
+import { basename, dirname, join, parse, relative, resolve } from "node:path";
 import { CliUsageError } from "../../utils/commandResult.js";
 import { createRenderPlan } from "./plan.js";
 
@@ -337,6 +337,28 @@ describe("createRenderPlan", () => {
     ];
     for (const flags of refused) {
       expect(() => createRenderPlan({ dir: projectDir, ...flags })).toThrow(CliUsageError);
+    }
+  });
+
+  it("carries --splice-into as an absolute path and refuses what a splice cannot do", () => {
+    const film = join(projectDir, "film.mp4");
+    writeFileSync(film, "film");
+    const flags = { dir: projectDir, start: "1", end: "2", "splice-into": film };
+    expect(
+      createRenderPlan({ ...flags, "splice-into": relative(process.cwd(), film) }),
+    ).toMatchObject({ spliceInto: film, range: { startSeconds: 1, endSeconds: 2 } });
+    expect(createRenderPlan({ dir: projectDir }).spliceInto).toBeUndefined();
+    const refused: Array<Record<string, string | boolean | undefined>> = [
+      { start: undefined, end: undefined },
+      { format: "webm" },
+      { docker: true },
+      { batch: "rows.json" },
+      { "splice-into": join(projectDir, "missing.mp4") },
+      { "splice-into": projectDir },
+      { "splice-into": "" },
+    ];
+    for (const change of refused) {
+      expect(() => createRenderPlan({ ...flags, ...change })).toThrow(CliUsageError);
     }
   });
 

@@ -287,6 +287,8 @@ import {
   assertRangeSupported,
   resolveFrameWindow,
 } from "./render/frameWindow.js";
+import { assertSpliceOptions } from "./render/spliceVideo.js";
+import { planJobSplice, runSpliceStage } from "./render/stages/spliceStage.js";
 import {
   computeCompositionObservabilityHash,
   RenderObservabilityRecorder,
@@ -513,6 +515,11 @@ export interface RenderConfig {
   pageMotionBlur?: "off";
   /** Render only this part of the film; the output starts at its start. Absent renders the whole film. */
   range?: RenderRange;
+  /**
+   * An earlier MP4 of this film. The output is that file with only the `range` rendered again, widened
+   * to the file's keyframes; its audio is kept as it is. Needs `range` and `format: "mp4"`.
+   */
+  spliceInto?: string;
   workers?: number;
   /** Wall-time budget in ms for the whole render. Absent or 0 disables the ETA guard. */
   maxRenderMs?: number;
@@ -899,6 +906,8 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
   totalFrames?: number;
   /** The film frames a `range` render captures; `totalFrames` and `duration` then describe this window. */
   frameWindow?: FrameWindow;
+  /** Film frames in the output of a `spliceInto` render; `frameWindow` holds the ones it rendered. */
+  splicedFilmFrames?: number;
   framesRendered?: number;
   perfSummary?: RenderPerfSummary;
   audioLoweredDb?: number;
@@ -3562,6 +3571,7 @@ async function executeRenderPipeline(input: {
   // is not exactly `segmentSeconds × fps` frames silently produces
   // variable-length segments instead of failing.
   const hlsSegmentSeconds = isHls ? resolveHlsSegmentSeconds(job.config) : undefined;
+  assertSpliceOptions(job.config);
   const deliveryEncoder = resolveDeliveryEncoderOptions({
     format: outputFormat,
     fps: job.config.fps,
@@ -3923,9 +3933,17 @@ async function executeRenderPipeline(input: {
       totalFrames: probeResult.totalFrames,
       fps: fpsToNumber(job.config.fps),
     });
-    const frameWindow = job.config.range
+    const askedWindow = job.config.range
       ? resolveFrameWindow(job.config.range, job.config.fps, probeResult.totalFrames)
       : undefined;
+    const splice = await planJobSplice(job, askedWindow, {
+      filmFrames: probeResult.totalFrames,
+      width: outputWidth,
+      height: outputHeight,
+      signal: executionSignal,
+      log,
+    });
+    const frameWindow = splice?.window ?? askedWindow;
     job.frameWindow = frameWindow;
     // A part of the film renders on the disk route (assertRangeSupported); every streaming,
     // segmented and video-layer gate reads this flag first.
@@ -3992,7 +4010,8 @@ async function executeRenderPipeline(input: {
         fps: job.config.fps,
         ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
         audioGain: cfg.audioGain,
-        audios: composition.audios,
+        // A splice keeps the earlier file's audio.
+        audios: splice ? [] : composition.audios,
         masterFxChain: composition.masterFxChain,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         abortSignal: executionSignal,
@@ -6536,6 +6555,16 @@ async function executeRenderPipeline(input: {
         captureStageObservationData({ hasAudio }),
         async () => {
           try {
+            if (splice) {
+              return await runSpliceStage(job, onProgress, {
+                plan: splice,
+                partPath: videoOnlyPath,
+                outputPath: stagedOutputPath,
+                workDir,
+                ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
+                signal: executionSignal,
+              });
+            }
             return await runAssembleStage({
               job,
               videoOnlyPath,
@@ -6577,9 +6606,9 @@ async function executeRenderPipeline(input: {
     const missingFrame = await artifactTransaction.validate(
       buildArtifactExpectation({
         outputFormat,
-        durationSeconds: job.duration,
+        durationSeconds: splice ? probeResult.duration : job.duration,
         fps: fpsToNumber(job.config.fps),
-        expectedFrames: captureTotalFrames,
+        expectedFrames: splice?.filmFrames ?? captureTotalFrames,
         width: outputWidth,
         height: outputHeight,
       }),

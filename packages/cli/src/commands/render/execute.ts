@@ -195,6 +195,7 @@ export function renderOptionsFromPlan(
     videoBitrate: plan.videoBitrate,
     keyframeIntervalSeconds: plan.keyframeIntervalSeconds,
     range: plan.range,
+    spliceInto: plan.spliceInto,
     proresProfile: plan.proresProfile,
     maxBitrate: plan.maxBitrate,
     bufferSize: plan.bufferSize,
