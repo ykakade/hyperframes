@@ -1235,6 +1235,104 @@ describe("the history's copy of a file", () => {
   );
 });
 
+describe("restore of named files", () => {
+  const SCORE = "compositions/score.html";
+  const HOOK = "compositions/hook.html";
+
+  /** Two rounds over two scenes; `added.html` first appears in round 2. */
+  async function rounds() {
+    const p = await project({ "index.html": "main", [SCORE]: "score 0", [HOOK]: "hook 0" });
+    const first = await change(p.history, you, "Round 1", () => {
+      p.write(SCORE, "score 1");
+      p.write(HOOK, "hook 1");
+    });
+    await change(p.history, you, "Round 2", () => {
+      p.write(SCORE, "score 2");
+      p.write(HOOK, "hook 2");
+      p.write("added.html", "added");
+    });
+    const all = () => [SCORE, HOOK, "added.html"].map(p.read);
+    return { ...p, first, all };
+  }
+
+  it("brings back one scene, leaves every other file, and is one entry an undo takes back", async () => {
+    const { history, first, all } = await rounds();
+    const restored = await history.restore(first.id, you, { paths: [SCORE] });
+    expect(all()).toEqual(["score 1", "hook 2", "added"]);
+    expect(restored).toMatchObject({
+      label: `Restored ${SCORE}: Round 1`,
+      restoredTo: first.id,
+      files: [{ path: SCORE }],
+    });
+    expect((await history.undo(restored!.id, { who: you })).ok).toBe(true);
+    expect(all()).toEqual(["score 2", "hook 2", "added"]);
+  });
+
+  it("brings back several files in one entry, however each path is spelled", async () => {
+    const { history, projectDir, all } = await rounds();
+    const paths = [`./${SCORE}`, join(projectDir, HOOK), SCORE];
+    const restored = await history.restore(START, you, { paths });
+    expect(all()).toEqual(["score 0", "hook 0", "added"]);
+    expect(restored).toMatchObject({ label: "Restored 2 files: the start" });
+    expect(history.list()).toHaveLength(3);
+  });
+
+  it("brings back a file deleted since, and records nothing when the file already matches", async () => {
+    const { history, projectDir, first, read } = await rounds();
+    await change(history, you, "Cut the score", () => rmSync(join(projectDir, SCORE)));
+    await history.restore(first.id, you, { paths: [SCORE] });
+    expect(read(SCORE)).toBe("score 1");
+    expect(await history.restore(first.id, you, { paths: [SCORE] })).toBeNull();
+  });
+
+  it.each(["added.html", "never.html", "../outside.html"])(
+    "refuses %s, which that point does not hold, and writes none of the other files",
+    async (missing) => {
+      const { history, first, all } = await rounds();
+      await expect(
+        history.restore(first.id, you, { paths: [SCORE, missing] }),
+      ).rejects.toMatchObject(refused("not_kept", `${missing} did not exist at that point`));
+      expect(all()).toEqual(["score 2", "hook 2", "added"]);
+      expect(history.list()).toHaveLength(2);
+    },
+  );
+
+  it("never reads an empty list as the whole project", async () => {
+    const { history, first, all } = await rounds();
+    await expect(history.restore(first.id, you, { paths: [] })).rejects.toThrow("Name a file");
+    expect(all()).toEqual(["score 2", "hook 2", "added"]);
+  });
+
+  it("refuses a file history records but never writes, instead of reporting it restored", async () => {
+    const { history, write, read } = await project({ "index.html": "A", "AGENTS.md": "1" });
+    write("AGENTS.md", "2");
+    await history.checkpoint();
+    await expect(history.restore(START, you, { paths: ["AGENTS.md"] })).rejects.toMatchObject(
+      refused("not_kept", "AGENTS.md"),
+    );
+    expect(read("AGENTS.md")).toBe("2");
+  });
+
+  it("waits only for the first copy of a file it names", async () => {
+    let release = () => {};
+    mediaCopy.held = new Promise<void>((resolve) => (release = resolve));
+    const { history, write, read } = await project({
+      "index.html": "A",
+      "clip.bin": Buffer.alloc(2 * 1024 ** 2, 7),
+    });
+    try {
+      write("index.html", "B");
+      await expect(history.restore(START, you, { paths: ["clip.bin"] })).rejects.toMatchObject(
+        refused("starting_copy_saving", "still being saved"),
+      );
+      await history.restore(START, you, { paths: ["index.html"] });
+      expect(read("index.html")).toBe("A");
+    } finally {
+      release();
+    }
+  });
+});
+
 describe("restore refuses to empty a project", () => {
   it.each(["restore", "back-to-before"])(
     "refuses %s from an empty start without changing files",

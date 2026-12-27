@@ -44,6 +44,10 @@ export const examples: Example[] = [
     "hyperframes history begin --who claude --label 'Bigger title'",
   ],
   ["Undo your newest entry after a failed check", "hyperframes history undo --who claude"],
+  [
+    "Bring back one scene from an earlier entry",
+    "hyperframes history restore 1a2b3c4d --path compositions/score.html",
+  ],
 ];
 
 const YOU: HistoryWho = { kind: "person", name: "You" };
@@ -384,13 +388,20 @@ const sub = <A>(
   name: string,
   description: string,
   args: ArgsDef,
-  run: (args: A) => Promise<void>,
+  run: (args: A, rawArgs: string[]) => Promise<void>,
 ) =>
   defineCommand({
     meta: { name, description },
     args: { ...common, ...args },
-    run: ({ args: parsed }) => guarded(run)(parsed as A),
+    run: ({ args: parsed, rawArgs }) => guarded((args: A) => run(args, rawArgs))(parsed as A),
   });
+
+async function pathsNamed(rawArgs: string[]): Promise<string[]> {
+  const { repeated } = await import("./media-use/generate.js");
+  const paths = repeated(rawArgs, "--path");
+  if (!paths.length || paths.includes("")) throw new Refusal("--path takes a file in the project");
+  return paths;
+}
 
 const listEntries = async (args: {
   _?: string[];
@@ -461,22 +472,33 @@ export default defineCommand({
         runUndo,
       ),
     restore: () =>
-      sub<{ ref: string; who?: string; dir?: string; json: boolean }>(
+      sub<{ ref: string; who?: string; path?: string; dir?: string; json: boolean }>(
         "restore",
         "Make the files what they were right after an entry, a time, or 'start'",
-        { ref: { type: "positional", required: true }, who: { type: "string" } },
-        (args) =>
-          withOwner("restore", args.dir, async (owner) => {
+        {
+          ref: { type: "positional", required: true },
+          who: { type: "string" },
+          path: {
+            type: "string",
+            description:
+              "Restore only this project file and leave the rest as they are (repeatable)",
+          },
+        },
+        async (args, rawArgs) => {
+          const paths = args.path === undefined ? undefined : await pathsNamed(rawArgs);
+          await withOwner("restore", args.dir, async (owner) => {
             const entry = await owner.restore(
               pointOf(await owner.list(), args.ref),
               whoOf(args.who),
+              paths,
             );
             print(
               args.json,
               { entry: entry && publicEntry(entry) },
               entry ? `Restored: ${line(entry)}` : "Already there.",
             );
-          }),
+          });
+        },
       ),
     peek: () =>
       sub<{ ref: string; path?: string; dir?: string; json: boolean }>(

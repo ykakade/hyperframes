@@ -356,6 +356,31 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
     expect(read("index.html")).toBe("A");
   });
 
+  it("restore --path puts back only the named files", async () => {
+    const { files, hf, json, turn } = await setup();
+    const entry = await turn("claude", "Round 1", "index.html", "A2");
+    await turn("claude", "Round 2", "index.html", "A3");
+    await turn("claude", "Round 2", "notes.html", "N3");
+
+    const restored = await json("restore", entry.id, "--path", "index.html");
+    expect(restored.entry.files).toEqual(["index.html"]);
+    expect(files()).toEqual(["A2", "N3"]);
+
+    await hf("restore", "start", "--path", "index.html", "--path=notes.html");
+    expect(files()).toEqual(["A", "N"]);
+  });
+
+  it.each([
+    [["--path", "gone.html"], "gone.html did not exist at that point"],
+    [["--path="], "--path takes a file"],
+  ])("restore %j is refused with exit 2 and changes nothing", async (flags, message) => {
+    const { files, hf, turn } = await setup();
+    await turn("claude", "Round 1", "index.html", "A2");
+    const refused = await hf("restore", "start", ...flags);
+    expect(refused).toMatchObject({ code: 2, err: expect.stringContaining(message) });
+    expect(files()).toEqual(["A2", "N"]);
+  });
+
   it("pin marks an entry kept, --off unmarks it", async () => {
     const { json, hf, turn } = await setup();
     const entry = await turn("claude", "Retitle", "index.html", "A2");
@@ -367,6 +392,26 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
 });
 
 describe("hyperframes history, one owner", () => {
+  it("never asks a preview that would ignore --path to restore", async () => {
+    const { hf } = project();
+    const asked: string[] = [];
+    const server = createAdaptorServer({
+      fetch: (request) => {
+        asked.push(request.method);
+        return Response.json({ entries: [], back: null, forward: null });
+      },
+    });
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    onTestFinished(() => void server.close());
+    const { port } = server.address() as AddressInfo;
+    historyDeps.findServer = async () =>
+      ({ port, host: "127.0.0.1", projectName: "demo" }) as never;
+
+    const refused = await hf("restore", "start", "--path", "index.html");
+    expect(refused).toMatchObject({ code: 2, err: expect.stringContaining("older version") });
+    expect(asked).not.toContain("POST");
+  });
+
   it("lets go of the history when a new project takes the folder's path mid-command", async () => {
     const { dir, hf } = project();
     await hf("begin", "--who", "claude", "--label", "Retitle");

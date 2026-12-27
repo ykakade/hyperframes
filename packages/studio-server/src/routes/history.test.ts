@@ -1003,3 +1003,32 @@ it("refuses an empty start restore with 409 and leaves files intact", async () =
   expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("A");
   expect(readFileSync(join(projectDir, "notes.html"), "utf-8")).toBe("N");
 });
+
+it("restores only the files a restore names", async () => {
+  const { projectDir, history, call } = await demoProject();
+  const files = ["index.html", "notes.html"].map((name) => join(projectDir, name));
+  const write = (text: string) => files.forEach((file) => writeFileSync(file, text));
+  const read = () => files.map((file) => readFileSync(file, "utf-8"));
+  write("B");
+  await history.checkpoint();
+  const point = history.list().at(-1)!.id;
+  write("C");
+  const response = await call("/restore", { point, paths: ["notes.html"] });
+  expect(response.status).toBe(200);
+  expect((await response.json()).files).toMatchObject([{ path: "notes.html" }]);
+  expect(read()).toEqual(["C", "B"]);
+});
+
+it.each([
+  { paths: [] },
+  { paths: [""] },
+  { paths: ["index.html", 1] },
+  { paths: "index.html" },
+  { paths: null },
+])("answers 400 to a restore of %o, and never restores the whole project", async (body) => {
+  const { projectDir, history, call } = await demoProject();
+  writeFileSync(join(projectDir, "index.html"), "B");
+  await history.checkpoint();
+  expect((await call("/restore", { point: START, ...body })).status).toBe(400);
+  expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("B");
+});

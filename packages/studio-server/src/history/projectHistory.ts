@@ -190,8 +190,12 @@ export interface ProjectHistory {
   /** A file changed since returns a conflict; `mode` takes a choice (keep-later-edits: null when none is left). */
   undo(id: string, options: { who: HistoryWho; mode?: UndoMode } & Writing): Promise<HistoryResult>;
   undoNamed(id: string, who: HistoryWho): Promise<NamedUndoResult>;
-  /** Makes the files equal what they were right after `point` (an entry id, or START). */
-  restore(point: string, who: HistoryWho, options?: Writing): Promise<HistoryEntry | null>;
+  /** Makes the files, or only those `paths` names, equal what they were right after `point` (an entry id, or START). */
+  restore(
+    point: string,
+    who: HistoryWho,
+    options?: { paths?: readonly string[] } & Writing,
+  ): Promise<HistoryEntry | null>;
   /** The files at `point` without writing anything: path to hash, read through readBlob. */
   peek(point: string): Record<string, string> | null;
   checkout(entryId: string, side: HistoryEntrySide, emptyDir: string): Promise<void>;
@@ -277,6 +281,7 @@ const startingCopySaving = () =>
     "starting_copy_saving",
     "The project's starting copy is still being saved; try again in a moment. Nothing was changed.",
   );
+const pointNotKept = () => notKept("That point is no longer kept in this project's history.");
 const hashNoVersionHas = () => createHash("sha256").update(randomUUID()).digest("hex");
 const ADOPT_RETRY_AT_MOST_MS = 30_000;
 
@@ -2812,7 +2817,7 @@ class Engine {
 
   async restoreNow(point: string, who: HistoryWho, label: string): Promise<HistoryEntry | null> {
     const files = manifestAt(this.log, point);
-    if (!files) throw notKept("That point is no longer kept in this project's history.");
+    if (!files) throw pointNotKept();
     const target = new Map<string, string | null>(
       [...this.tracked.keys()].map((path) => [path, null]),
     );
@@ -2828,6 +2833,30 @@ class Engine {
       );
     }
     return this.writeAs(who, label, target, { restoredTo: point });
+  }
+
+  async restoreFilesNow(
+    point: string,
+    who: HistoryWho,
+    named: readonly string[],
+  ): Promise<HistoryEntry | null> {
+    const paths = [...new Set(named.map((path) => this.logPath(path)))];
+    if (!paths.length) throw new Error("Name a file to restore.");
+    const files = manifestAt(this.log, point);
+    if (!files) throw pointNotKept();
+    if (paths.some((path) => this.adopting.has(path))) throw startingCopySaving();
+    const target = new Map(paths.map((path) => [path, this.restorableHash(files, path)]));
+    const what = paths.length === 1 ? paths[0] : `${paths.length} files`;
+    const label = `Restored ${what}: ${this.pointLabel(point)}`;
+    return this.writeAs(who, label, target, { restoredTo: point });
+  }
+
+  restorableHash(files: ReadonlyMap<string, string>, path: string): string {
+    const hash = files.get(path);
+    if (!hash) throw notKept(`${path} did not exist at that point, so nothing was changed.`);
+    if (!this.studioWouldWrite(path))
+      throw notKept(`History does not write ${path}, so nothing was changed.`);
+    return hash;
   }
 
   /** Settles, then runs `task` with its writes labelled `writeToken`. */
@@ -2913,10 +2942,12 @@ class Engine {
         return this.operation(writeToken, () => this.undoNow(id, who, mode));
       },
       undoNamed: (id, who) => this.operation(undefined, () => this.undoNamedNow(id, who)),
-      restore: async (point, who, { writeToken } = {}) => {
+      restore: async (point, who, { paths, writeToken } = {}) => {
         if (this.leftReads.size) await this.readLeft();
         return this.operation(writeToken, () =>
-          this.restoreNow(point, who, `Restored: ${this.pointLabel(point)}`),
+          paths
+            ? this.restoreFilesNow(point, who, paths)
+            : this.restoreNow(point, who, `Restored: ${this.pointLabel(point)}`),
         );
       },
       peek: (point) => {

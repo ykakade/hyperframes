@@ -2303,6 +2303,7 @@ npx hyperframes history --since mine --who claude    # what changed since your l
 npx hyperframes history begin --who claude --label "Bigger title"
 npx hyperframes history end
 npx hyperframes history undo --who claude            # undo your newest turn
+npx hyperframes history restore 1a2b3c4d --path compositions/score.html   # bring back one scene
 ```
 
 | Flag      | Description                                       |
@@ -2317,7 +2318,7 @@ npx hyperframes history undo --who claude            # undo your newest turn
 | ----------------------- | ------------------------------------------------------------------------------------------------------ |
 | `show <ref> [--diff]`   | One entry's files, before and after. `--diff` prints a text diff (needs `git`).                        |
 | `undo [ref]`            | Undo an entry, or with `--who <name>` and no ref, whatever is still in effect from that name's last turn (its newest entry if it never used `begin`). If nothing from that turn is still in effect, it refuses rather than undoing an older turn. |
-| `restore <ref> [--who]` | Make the files what they were right after an entry, a time, or `start`                                 |
+| `restore <ref> [--who]` | Make the files what they were right after an entry, a time, or `start`. `--path <file>` (repeatable) brings back only that project file and leaves the rest as they are; it refuses a file that did not exist then. |
 | `peek <ref> [path]`     | List the files at an entry, a time, or `start` without changing anything; with a path, print that file |
 | `pin <ref> [--off]`     | Keep an entry, and what it needs, when old history is trimmed. `--off` unpins it.                      |
 | `begin --who --label`   | Start a turn: your writes until `end` become one entry under your name. Another agent's open turn is ended first, or with `--exclusive` the command refuses instead. |

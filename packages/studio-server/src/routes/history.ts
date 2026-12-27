@@ -69,6 +69,13 @@ function editIdsOf(value: unknown): string[] | null {
   return ids.length === value.length ? [...new Set(ids)] : null;
 }
 
+function restorePathsOf(value: unknown): string[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.length) return null;
+  const paths = value.filter((path): path is string => text(path) !== null);
+  return paths.length === value.length ? paths : null;
+}
+
 /** `{ [path]: version }` from a request body, keeping only string pairs. */
 function versionsOf(value: unknown): Record<string, string> | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -264,7 +271,12 @@ export function registerHistoryRoutes(api: Hono, adapter: StudioApiAdapter): voi
   api.get(base, (c) =>
     withHistory(adapter, c, (history) => {
       const entries = history.list();
-      return { entries, back: nextStep(history, "back"), forward: nextStep(history, "forward") };
+      return {
+        entries,
+        back: nextStep(history, "back"),
+        forward: nextStep(history, "forward"),
+        restoresPaths: true,
+      };
     }),
   );
   // Held, free or open, answered without opening the history: an idle tab asking must not take it from another app.
@@ -299,7 +311,12 @@ export function registerHistoryRoutes(api: Hono, adapter: StudioApiAdapter): voi
     withHistory(
       adapter,
       c,
-      (history, body) => history.restore(text(body.point) ?? "", whoOf(body), writing(c)),
+      (history, body) => {
+        const paths = restorePathsOf(body.paths);
+        if (paths === null)
+          return c.json({ error: "paths must be a list of one or more project files." }, 400);
+        return history.restore(text(body.point) ?? "", whoOf(body), { paths, ...writing(c) });
+      },
       409,
     ),
   );
