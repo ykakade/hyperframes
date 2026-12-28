@@ -1892,15 +1892,24 @@ edge, on any aspect ratio. Mark text that may sit outside them with
 
 Layout sampling cannot catch a render-≠-preview bug: an entrance the seek lands
 past, a broken stagger order, an element that drifts off-frame mid-tween, a shot
-that freezes. Motion assertions can. When you check an HTML file, only
-the matching `*.motion.json` file beside it runs. For example, `check index.9x16.html`
+that freezes. Motion assertions can. When you check an HTML file, the matching
+`*.motion.json` file beside it runs. For example, `check index.9x16.html`
 uses `index.9x16.motion.json` and `check compositions/scene.html` uses
-`compositions/scene.motion.json`. If the matching file is missing, no motion
-assertions run. If the project root contains other motion files, `check` warns
-about each one it skipped and names the file the selected page expects.
+`compositions/scene.motion.json`. If the matching file is missing, the page has no
+motion assertions of its own. If the project root contains other motion files,
+`check` warns about each one it skipped and names the file the selected page expects.
 
-Checking a folder still looks for a motion file at the project root. To run a
-nested scene’s assertions, check that scene directly.
+Checking a folder looks for the page's motion file at the project root.
+
+The motion files of the scenes a page mounts run too. If `index.html` mounts
+`compositions/scene.html`, `check` also evaluates `compositions/scene.motion.json`,
+once for each place the scene is mounted. In a scene's file, seconds count from the
+scene's start, selectors match only inside the scene, and `keepsMoving` without
+`withinSelector` covers the scene. Moving the scene in the film does not change its
+file. Findings give film times. `check` warns about a motion file it does not run:
+one with no mounted scene, or one whose scene starts partway through
+(`data-playback-start`). `--json` lists the scene files that ran in
+`motion.sceneSpecPaths`.
 
 ```json
 {

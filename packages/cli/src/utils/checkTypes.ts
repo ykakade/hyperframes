@@ -4,6 +4,7 @@ import type { ProjectLintOptions, ProjectLintResult } from "./lintProject.js";
 import type { LayoutIssue, LayoutOverflow, LayoutRect } from "./layoutAudit.js";
 import type { Canvas, MotionFrame } from "./motionAudit.js";
 import type { MotionSpec } from "./motionSpec.js";
+import type { MountedScene, SceneMotionSpec } from "./sceneMotion.js";
 import type { ProjectDir } from "./project.js";
 import type { ProjectMedia } from "./projectMedia.js";
 import type { BrowserGpuMode } from "../browser/gpuPolicy.js";
@@ -296,10 +297,11 @@ export interface CraftFilm {
   blankAllowed: boolean;
 }
 
-export type MotionSpecResolution =
+export type MotionSpecResolution = (
   | { kind: "none" }
   | { kind: "valid"; path: string; spec: MotionSpec }
-  | { kind: "invalid"; path: string; message: string };
+  | { kind: "invalid"; path: string; message: string }
+) & { scenes?: SceneMotionSpec[] };
 
 export interface CheckAuditDriver {
   initialize(contrast: boolean): Promise<void>;
@@ -313,6 +315,7 @@ export interface CheckAuditDriver {
   getClipEdges(): Promise<number[]>;
   getCanvas(): Promise<Canvas>;
   findAmbiguousSelectors(selectors: string[]): Promise<AnchoredLayoutIssue[]>;
+  getMountedScenes?(): Promise<MountedScene[]>;
   seek(time: number, screenshotFollows?: boolean): Promise<void>;
   /** Settle-free seek for the dense passes; WebGL draws are skipped unless `draws` (a pass reading canvas pixels). */
   seekGeometry(time: number, options?: { draws?: boolean }): Promise<void>;
@@ -402,6 +405,7 @@ export interface CheckBrowserResult {
   faceCheck?: FaceCheck;
   motionIssues: AnchoredLayoutIssue[];
   motionSampleCount: number;
+  mountedScenes?: MountedScene[];
   contrastSamples: number[];
   contrastFindings: CheckContrastFinding[];
   contrastCandidates: CheckAnchor[];
@@ -485,7 +489,12 @@ export interface CheckReport {
     truncated: boolean;
     faceCheck: FaceCheck;
   };
-  motion: CheckSection & { enabled: boolean; specPath?: string; samples: number };
+  motion: CheckSection & {
+    enabled: boolean;
+    specPath?: string;
+    sceneSpecPaths?: string[];
+    samples: number;
+  };
   contrast: CheckSection<CheckContrastFinding> & {
     enabled: boolean;
     samples: number[];

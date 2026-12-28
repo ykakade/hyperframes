@@ -1,11 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkAuditDriver } from "./check.test-helpers.js";
 import { resolveCheckProject } from "./check.js";
 import { DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "../utils/checkPipeline.js";
 import { collectProjectMedia } from "../utils/projectMedia.js";
+import type { MountedScene } from "../utils/sceneMotion.js";
 
 const findAmbiguousSelectors = vi.fn(async (_selectors: string[]) => []);
 
@@ -20,12 +21,33 @@ vi.mock(import("../capture/captureCompositionFrame.js"), async (original) => ({
 
 vi.mock(import("../utils/checkBrowser.js"), () => ({
   runBrowserCheck: (_project, options, motion, runGrid) =>
-    runGrid({ ...checkAuditDriver(), findAmbiguousSelectors }, options, motion),
+    runGrid(
+      {
+        ...checkAuditDriver(),
+        findAmbiguousSelectors,
+        getMountedScenes,
+        collectMotionFrame,
+        anchorMotionIssues: async (issues) =>
+          issues.map((issue) => ({
+            ...issue,
+            dataAttributes: {},
+            sourceFile: "index.html",
+            bbox: { x: 0, y: 0, width: 0, height: 0 },
+          })),
+      },
+      options,
+      motion,
+    ),
 }));
+
+const getMountedScenes = vi.fn(async (): Promise<MountedScene[]> => []);
+const collectMotionFrame = vi.fn(checkAuditDriver().collectMotionFrame);
 
 let dir: string;
 beforeEach(() => {
   findAmbiguousSelectors.mockClear();
+  getMountedScenes.mockReset().mockResolvedValue([]);
+  collectMotionFrame.mockReset().mockImplementation(checkAuditDriver().collectMotionFrame);
   dir = mkdtempSync(join(tmpdir(), "check-entry-"));
   writeFileSync(join(dir, "index.html"), '<div data-composition-id="wide">Landscape</div>');
   writeFileSync(join(dir, "portrait.html"), "<html><body>Portrait</body></html>");
@@ -288,3 +310,100 @@ it.each([false, true])(
     expect(media.html).toContain("Nested");
   },
 );
+
+describe("a motion file beside a mounted scene", () => {
+  const SCOPED = '[data-composition-id="scene-b"] #box';
+  const SIDECAR = "compositions/scene-b.motion.json";
+  const scene: MountedScene = {
+    file: "compositions/scene-b.html",
+    selector: '[data-composition-id="scene-b"]',
+    authoredId: "scene-b",
+    start: 3,
+    end: 5,
+    trimmed: false,
+  };
+
+  beforeEach(() => {
+    mkdirSync(join(dir, "compositions"));
+    writeFileSync(join(dir, SIDECAR), motionFor("#box"));
+    getMountedScenes.mockResolvedValue([scene]);
+  });
+
+  const boxAppearsAt = (appears: number) =>
+    collectMotionFrame.mockImplementation(async (time, selectors) => ({
+      time,
+      liveness: {},
+      data: Object.fromEntries(
+        selectors.map((selector) => [
+          selector,
+          {
+            rect: { left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 },
+            opacity: 1,
+            visible: time >= appears,
+          },
+        ]),
+      ),
+    }));
+  const check = (options = {}) =>
+    runCheckPipeline(resolveCheckProject(dir), { ...DEFAULT_CHECK_OPTIONS, ...options });
+
+  it("fails the check when the scene breaks its assertion", async () => {
+    boxAppearsAt(4.5);
+    const report = await check();
+    expect(report.ok).toBe(false);
+    expect(report.motion).toMatchObject({
+      enabled: true,
+      errorCount: 1,
+      sceneSpecPaths: [join(dir, SIDECAR)],
+    });
+    expect(report.motion.findings).toMatchObject([
+      { code: "motion_appears_late", selector: SCOPED, time: 4.5 },
+    ]);
+  });
+
+  it("counts from the scene's start and samples only while the scene shows", async () => {
+    boxAppearsAt(4);
+    const report = await check();
+    expect(report.motion.findings).toEqual([]);
+    const times = collectMotionFrame.mock.calls.map(([time]) => time);
+    expect(Math.min(...times)).toBe(3);
+    expect(Math.max(...times)).toBeLessThan(5);
+  });
+
+  it("runs next to the page's own motion file", async () => {
+    writeFileSync(join(dir, "index.motion.json"), motionFor("#title"));
+    boxAppearsAt(4.5);
+    const report = await check();
+    expect(report.motion.specPath).toBe(join(dir, "index.motion.json"));
+    expect(report.motion.findings.map((finding) => finding.selector).sort()).toEqual([
+      "#title",
+      SCOPED,
+    ]);
+  });
+
+  it("reports an invalid file as an error only when its scene is mounted", async () => {
+    writeFileSync(join(dir, SIDECAR), "{}");
+    expect((await check()).motion.findings).toMatchObject([
+      { code: "motion_spec_invalid", severity: "error", sourceFile: SIDECAR },
+    ]);
+    getMountedScenes.mockResolvedValue([]);
+    expect((await check()).motion.findings).toMatchObject([
+      { code: "motion_spec_ignored", severity: "warning", sourceFile: SIDECAR },
+    ]);
+  });
+
+  it("warns instead of checking a scene that starts partway", async () => {
+    getMountedScenes.mockResolvedValue([{ ...scene, trimmed: true }]);
+    const report = await check();
+    expect(report.motion).toMatchObject({ enabled: false, samples: 0 });
+    expect(report.motion.findings).toMatchObject([
+      { code: "motion_spec_ignored", message: expect.stringContaining("past its own beginning") },
+    ]);
+  });
+
+  it("stays out of a range check, like the page's own file", async () => {
+    const report = await check({ range: [3, 4] });
+    expect(report.motion).toMatchObject({ enabled: false, samples: 0, findings: [] });
+    expect(report.motion).not.toHaveProperty("sceneSpecPaths");
+  });
+});

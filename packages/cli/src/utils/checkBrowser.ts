@@ -62,6 +62,7 @@ import {
 } from "./checkGeometryParse.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { ambiguousIssue, type MotionFrame } from "./motionAudit.js";
+import { mountedScenes, mountsInPage } from "./sceneMotion.js";
 import type { LayoutIssue, LayoutIssueCode } from "./layoutAudit.js";
 import {
   type CopyWindow,
@@ -1494,6 +1495,7 @@ export function createPageDriver(
     getCanvas: () =>
       page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })),
     findAmbiguousSelectors: (selectors) => findAmbiguousSelectors(page, selectors),
+    getMountedScenes: async () => mountedScenes(await page.evaluate(mountsInPage)),
     seek: async (time, screenshotFollows) => {
       at = time;
       clock.at(time);

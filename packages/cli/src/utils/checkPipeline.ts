@@ -66,11 +66,20 @@ import {
 } from "./motionAudit.js";
 import {
   findMotionSpec,
-  findIgnoredMotionSpecs,
   motionSpecForEntry,
   readMotionSpec,
   type MotionAssertion,
 } from "./motionSpec.js";
+import {
+  filmMotionSpecs,
+  inSceneTerms,
+  readSceneMotionSpecs,
+  roundToMs,
+  sceneMotionStatus,
+  type FilmMotionSpec,
+  type MountedScene,
+  type SceneMotionSpec,
+} from "./sceneMotion.js";
 import type { StageProbe } from "./blankSpan.js";
 import { verifyHolds } from "./verifyHolds.js";
 import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
@@ -171,7 +180,14 @@ function buildMotionSampleTimes(duration: number): number[] {
   if (!Number.isFinite(duration) || duration <= 0) return [];
   const count = Math.min(MOTION_MAX_SAMPLES, Math.max(2, Math.ceil(duration * MOTION_FPS) + 1));
   const step = duration / (count - 1);
-  return Array.from({ length: count }, (_, index) => Math.round(index * step * 1000) / 1000);
+  return Array.from({ length: count }, (_, index) => roundToMs(index * step));
+}
+
+// A clip is gone at its end time, so a scene's last sample is the one before it.
+function sceneSampleTimes({ start, end }: FilmMotionSpec): number[] {
+  return buildMotionSampleTimes(end - start)
+    .map((time) => roundToMs(start + time))
+    .filter((time) => time < end);
 }
 
 interface SampleGrid {
@@ -303,28 +319,52 @@ interface MotionPlan {
   livenessScopes: string[];
   preflightIssues: AnchoredLayoutIssue[];
   assertions: MotionAssertion[];
+  scene?: FilmMotionSpec;
+}
+
+/** Undefined without a scene sidecar, since only those need it. */
+async function readMountedScenes(
+  driver: CheckAuditDriver,
+  motion: MotionSpecResolution,
+): Promise<MountedScene[] | undefined> {
+  if (!motion.scenes?.length) return undefined;
+  return driver.getMountedScenes ? driver.getMountedScenes() : [];
+}
+
+async function planFilmMotion(
+  driver: CheckAuditDriver,
+  motion: MotionSpecResolution,
+  duration: number,
+  mountedScenes: MountedScene[] = [],
+): Promise<MotionPlan[]> {
+  const plans: MotionPlan[] = [];
+  if (motion.kind === "valid") {
+    const times = buildMotionSampleTimes(motion.spec.duration ?? duration);
+    plans.push(await planMotionSampling(driver, motion.spec.assertions, times));
+  }
+  for (const scene of await filmMotionSpecs(motion.scenes ?? [], mountedScenes)) {
+    const plan = await planMotionSampling(driver, scene.assertions, sceneSampleTimes(scene));
+    plans.push({ ...plan, scene });
+  }
+  return plans;
 }
 
 async function planMotionSampling(
   driver: CheckAuditDriver,
-  motion: MotionSpecResolution,
-  duration: number,
+  authored: MotionAssertion[],
+  sampleTimes: number[],
 ): Promise<MotionPlan> {
-  if (motion.kind !== "valid") {
-    return { times: [], selectors: [], livenessScopes: [], preflightIssues: [], assertions: [] };
-  }
   const preflightIssues = await driver.findAmbiguousSelectors(
-    collectSamplingTargets(motion.spec.assertions).selectors,
+    collectSamplingTargets(authored).selectors,
   );
   const ambiguous = new Set(preflightIssues.map((issue) => issue.selector));
-  const assertions = motion.spec.assertions.filter(
+  const assertions = authored.filter(
     (assertion) =>
       !assertionTargets(assertion).selectors.some((selector) => ambiguous.has(selector)),
   );
-  noteSkippedAssertions(preflightIssues, motion.spec.assertions);
+  noteSkippedAssertions(preflightIssues, authored);
   const targets = collectSamplingTargets(assertions);
-  const times =
-    assertions.length > 0 ? buildMotionSampleTimes(motion.spec.duration ?? duration) : [];
+  const times = assertions.length > 0 ? sampleTimes : [];
   return { times, ...targets, preflightIssues, assertions };
 }
 
@@ -339,7 +379,7 @@ function noteSkippedAssertions(issues: AnchoredLayoutIssue[], assertions: Motion
 
 interface GridSamples {
   layoutIssues: AnchoredLayoutIssue[];
-  motionFrames: MotionFrame[];
+  motionFrames: { plan: MotionPlan; frame: MotionFrame }[];
   contrastEntries: ContrastAuditEntry[];
   contrastCandidates: CheckAnchor[];
   screenshots: CheckScreenshot[];
@@ -570,7 +610,7 @@ function appendGridSamples(into: GridSamples, from: GridSamples): void {
 
 interface SampleSets {
   layout: Set<number>;
-  motion: Set<number>;
+  motion: Map<MotionPlan, Set<number>>;
   contrast: Set<number>;
   canvas: Canvas | null;
   /** Platforms to judge text against; empty unless the frame is 9:16. */
@@ -581,7 +621,6 @@ async function collectSampleAt(
   driver: CheckAuditDriver,
   options: CheckOptions,
   grid: SampleGrid,
-  motion: MotionPlan,
   sets: SampleSets,
   time: number,
 ): Promise<GridSamples> {
@@ -615,10 +654,10 @@ async function collectSampleAt(
     collected.layoutIssues.push(...geometryIssues);
     issuesAtTime.push(...geometryIssues);
   }
-  if (sets.motion.has(time)) {
-    collected.motionFrames.push(
-      await driver.collectMotionFrame(time, motion.selectors, motion.livenessScopes),
-    );
+  for (const [plan, times] of sets.motion) {
+    if (!times.has(time)) continue;
+    const frame = await driver.collectMotionFrame(time, plan.selectors, plan.livenessScopes);
+    collected.motionFrames.push({ plan, frame });
   }
   if (sets.contrast.has(time))
     await collectContrastAt(driver, options, time, issuesAtTime, collected);
@@ -633,7 +672,7 @@ async function buildSampleSets(
   driver: CheckAuditDriver,
   options: CheckOptions,
   grid: SampleGrid,
-  motion: MotionPlan,
+  motion: MotionPlan[],
 ): Promise<SampleSets> {
   const safeZones = options.safeZones ?? [];
   const geometryEnabled =
@@ -641,7 +680,7 @@ async function buildSampleSets(
   const canvas = geometryEnabled ? await driver.getCanvas() : null;
   return {
     layout: new Set(grid.layoutSamples),
-    motion: new Set(motion.times),
+    motion: new Map(motion.map((plan) => [plan, new Set(plan.times)])),
     contrast: new Set(grid.contrastSamples),
     canvas,
     safeZones: canvas ? safeZonesFor(safeZones, canvas) : [],
@@ -654,7 +693,7 @@ async function collectGridSamples(
   driver: CheckAuditDriver,
   options: CheckOptions,
   grid: SampleGrid,
-  motion: MotionPlan,
+  motion: MotionPlan[],
   helpers: Promise<CheckAuditDriver[]>,
   enter: (phase: CheckPhase, detail?: string) => void,
   report: CheckProgress,
@@ -662,7 +701,7 @@ async function collectGridSamples(
 ): Promise<GridSamples> {
   const sets = await buildSampleSets(driver, options, grid, motion);
   const gridStart = performance.now();
-  const times = mergeSampleTimes(grid.layoutSamples, motion.times);
+  const times = mergeSampleTimes(grid.layoutSamples, ...motion.map((plan) => plan.times));
   const pending = times.map((_, index) => index);
   const perTime: GridSamples[] = [];
   keep(() => {
@@ -690,7 +729,7 @@ async function collectGridSamples(
       if (worker !== driver) onHelper.set(worker, index);
       if (counts()) enter("samples", `layout sample at ${time}s`);
       try {
-        perTime[index] = await collectSampleAt(worker, options, grid, motion, sets, time);
+        perTime[index] = await collectSampleAt(worker, options, grid, sets, time);
       } finally {
         onHelper.delete(worker);
       }
@@ -1900,6 +1939,40 @@ async function probeSettledFinalFrameIssues(
   ];
 }
 
+/** `sampledMotionIssues` also holds what the frames later took back, for matching components to findings. */
+async function auditMotion(
+  driver: CheckAuditDriver,
+  plans: MotionPlan[],
+  collected: GridSamples,
+  filmDuration: number,
+): Promise<{ motionIssues: AnchoredLayoutIssue[]; sampledMotionIssues: AnchoredLayoutIssue[] }> {
+  const motionIssues: AnchoredLayoutIssue[] = [];
+  const sampledMotionIssues: AnchoredLayoutIssue[] = [];
+  for (const plan of plans) {
+    const { scene } = plan;
+    const named = (issues: AnchoredLayoutIssue[]) =>
+      scene ? issues.map((issue) => inSceneTerms(issue, scene)) : issues;
+    motionIssues.push(...named(plan.preflightIssues));
+    sampledMotionIssues.push(...named(plan.preflightIssues));
+    const frames = collected.motionFrames
+      .filter((sample) => sample.plan === plan)
+      .map((sample) => sample.frame);
+    if (plan.assertions.length === 0 || frames.length === 0) continue;
+    const canvas = await driver.getCanvas();
+    const sampled = evaluateMotion(frames, plan.assertions, canvas, filmDuration);
+    let evaluated = sampled;
+    if (sampled.some((issue) => issue.code === "motion_frozen")) {
+      const marked = await withFrameMotion(driver, frames, plan.assertions);
+      evaluated = evaluateMotion(marked, plan.assertions, canvas, filmDuration);
+    }
+    // Frames only take findings away from what the page sampled, so its anchors cover every one that is left.
+    const anchored = await driver.anchorMotionIssues(sampled);
+    sampledMotionIssues.push(...named(anchored));
+    motionIssues.push(...named(reanchored(evaluated, sampled, anchored)));
+  }
+  return { motionIssues, sampledMotionIssues };
+}
+
 export async function runAuditGrid(
   driver: CheckAuditDriver,
   options: CheckOptions,
@@ -1914,42 +1987,33 @@ export async function runAuditGrid(
   await driver.initialize(options.contrast);
   const grid = await buildSampleGrid(driver, options);
   if (options.snapshots) driver.planPictures?.(grid.contrastSamples);
-  const plan = await planMotionSampling(
-    driver,
-    options.range ? { kind: "none" } : motion,
-    grid.duration,
-  );
+  const mountedScenes = await readMountedScenes(driver, motion);
+  const plans = options.range
+    ? []
+    : await planFilmMotion(driver, motion, grid.duration, mountedScenes);
+  const mounted = mountedScenes ? { mountedScenes } : {};
   const seekLoopStart = Date.now();
   const collected = await collectGridSamples(
     driver,
     options,
     grid,
-    plan,
+    plans,
     helpers,
     enter,
     report,
-    keep,
+    (read) => keep(() => ({ ...read(), ...mounted })),
   );
   const seekLoopMs = Date.now() - seekLoopStart;
 
   report("analyze", 0, 3);
   enter("analysis");
   const analysing = reportingProgress(driver, enter);
-  let motionIssues = plan.preflightIssues;
-  let sampledMotionIssues = motionIssues;
-  if (motion.kind === "valid" && plan.assertions.length > 0 && collected.motionFrames.length > 0) {
-    const canvas = await analysing.getCanvas();
-    const sampled = evaluateMotion(collected.motionFrames, plan.assertions, canvas, grid.duration);
-    let evaluated = sampled;
-    if (sampled.some((issue) => issue.code === "motion_frozen")) {
-      const frames = await withFrameMotion(analysing, collected.motionFrames, plan.assertions);
-      evaluated = evaluateMotion(frames, plan.assertions, canvas, grid.duration);
-    }
-    // Frames only take findings away from what the page sampled, so its anchors cover every one that is left.
-    const anchored = await analysing.anchorMotionIssues(sampled);
-    sampledMotionIssues = [...motionIssues, ...anchored];
-    motionIssues = [...motionIssues, ...reanchored(evaluated, sampled, anchored)];
-  }
+  const { motionIssues, sampledMotionIssues } = await auditMotion(
+    analysing,
+    plans,
+    collected,
+    grid.duration,
+  );
   report("analyze", 1, 3);
   const userPicked = new Set(grid.userPickedSamples);
   const noTimeline = await analysing.hasNoTimelineDeclaration();
@@ -1997,7 +2061,8 @@ export async function runAuditGrid(
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
           ...(await craftFilmFacts(analysing)),
-          stillnessJudgedElsewhere: noTimeline || wholeCompositionKeepsMoving(plan.assertions),
+          stillnessJudgedElsewhere:
+            noTimeline || plans.some((plan) => wholeCompositionKeepsMoving(plan.assertions)),
         },
         async (time) => {
           await analysing.seekGeometry(time, { draws: true });
@@ -2062,6 +2127,7 @@ export async function runAuditGrid(
     faceCheck: overFace.faceCheck,
     motionIssues,
     motionSampleCount: collected.motionFrames.length,
+    ...mounted,
     contrastSamples: grid.contrastSamples,
     contrastFindings: contrast.findings,
     contrastCandidates: collected.contrastCandidates,
@@ -2155,12 +2221,20 @@ async function checkPageLint(
   return lintResult;
 }
 
-function motionSpecFindings(project: ProjectDir, motion: MotionSpecResolution) {
-  const missingEntry = motion.kind === "none" ? selectedEntry(project) : undefined;
-  const ignoredMotionSpecs = findIgnoredMotionSpecs(project.dir, {
+function withSceneSpecs(project: ProjectDir, motion: MotionSpecResolution): MotionSpecResolution {
+  const scenes = readSceneMotionSpecs(project.dir, {
     selected: motion.kind === "none" ? undefined : motion.path,
-    includeRoot: !!missingEntry,
+    includeRoot: motion.kind === "none" && !!selectedEntry(project),
   });
+  return scenes.length > 0 ? { ...motion, scenes } : motion;
+}
+
+function motionSpecFindings(
+  project: ProjectDir,
+  motion: MotionSpecResolution,
+  mountedScenes: MountedScene[] | undefined,
+): CheckFinding[] {
+  const missingEntry = motion.kind === "none" ? selectedEntry(project) : undefined;
   return [
     ...(motion.kind === "invalid"
       ? [
@@ -2172,19 +2246,36 @@ function motionSpecFindings(project: ProjectDir, motion: MotionSpecResolution) {
           ),
         ]
       : []),
-    ...ignoredMotionSpecs.map((path) => {
-      const file = (relative(project.dir, path) || path).replace(/\\/g, "/");
-      return findingAtRoot(
-        "motion_spec_ignored",
-        "warning",
-        missingEntry && !file.includes("/")
-          ? `Skipped ${file}. ${missingEntry} expects ${motionSpecForEntry(missingEntry)}.`
-          : `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. To evaluate this file, check its HTML page directly.`,
-        file,
-      );
-    }),
+    ...(motion.scenes ?? []).flatMap((spec) => sceneSpecFinding(spec, mountedScenes, missingEntry)),
   ];
 }
+
+function sceneSpecFinding(
+  spec: SceneMotionSpec,
+  mountedScenes: MountedScene[] | undefined,
+  missingEntry: string | undefined,
+): CheckFinding[] {
+  const { file, parsed } = spec;
+  const status = mountedScenes ? sceneMotionStatus(spec, mountedScenes) : "unread";
+  const isMounted = status === "mounted" || status === "trimmed";
+  if (isMounted && !parsed.ok) {
+    const message = `Invalid motion spec ${file}: ${parsed.errors.join("; ")}`;
+    return [findingAtRoot("motion_spec_invalid", "error", message, file)];
+  }
+  if (status === "mounted") return [];
+  const message =
+    missingEntry && !file.includes("/")
+      ? `Skipped ${file}. ${missingEntry} expects ${motionSpecForEntry(missingEntry)}.`
+      : `Motion spec ${file} is not evaluated: ${NOT_EVALUATED[status]}. To evaluate it, check its HTML file directly.`;
+  return [findingAtRoot("motion_spec_ignored", "warning", message, file)];
+}
+
+const NOT_EVALUATED = {
+  unread: "the browser audit ended before reading the scenes",
+  trimmed: "its scene is mounted past its own beginning, so the spec's times do not fit",
+  unmounted:
+    "the checked page mounts no scene with an id and a length from the HTML file it is named after",
+};
 
 type CheckOutcome = { kind: "report"; report: CheckReport } | { kind: "failed"; error: unknown };
 
@@ -2238,8 +2329,7 @@ async function checkProject(
       );
     }
 
-    const motion = dependencies.resolveMotionSpec(project);
-    const specFindings = motionSpecFindings(project, motion);
+    const motion = withSceneSpecs(project, dependencies.resolveMotionSpec(project));
     const deadline = new CheckDeadline(idleWindow(options.timeout), options.budget);
     const forgetStop = onStopSignal(deadline.stop);
     let outcome: CheckOutcome;
@@ -2265,7 +2355,7 @@ async function checkProject(
         lint,
         browser,
         motion,
-        specFindings,
+        motionSpecFindings(project, motion, browser.mountedScenes),
         snapshotFiles,
         hdr,
         await audio,
@@ -2535,6 +2625,20 @@ function unmountedCompositionFinding(file: string, entry: string): CheckFinding 
   };
 }
 
+function evaluatedMotionSpecs(
+  options: CheckOptions,
+  { scenes = [], ...page }: MotionSpecResolution,
+  { mountedScenes = [] }: CheckBrowserResult,
+): Pick<CheckReport["motion"], "enabled" | "specPath" | "sceneSpecPaths"> {
+  const specPath = page.kind === "none" ? undefined : page.path;
+  if (options.range) return { enabled: false, specPath };
+  const sceneSpecPaths = scenes
+    .filter((spec) => spec.parsed.ok && sceneMotionStatus(spec, mountedScenes) === "mounted")
+    .map((spec) => spec.path);
+  if (sceneSpecPaths.length === 0) return { enabled: page.kind !== "none", specPath };
+  return { enabled: true, specPath, sceneSpecPaths };
+}
+
 function buildReport(
   options: CheckOptions,
   lint: CheckReport["lint"],
@@ -2574,6 +2678,7 @@ function buildReport(
     craft: craftSection,
     audio: audioSection,
   });
+  const motionSpecs = evaluatedMotionSpecs(options, motion, browser);
   const report: CheckReport = {
     ok: errorCount === 0 && (!options.strict || strictWarningCount === 0),
     strict: options.strict,
@@ -2583,8 +2688,7 @@ function buildReport(
     layout,
     motion: {
       ...motionSection,
-      enabled: motion.kind !== "none" && !options.range,
-      specPath: motion.kind === "none" ? undefined : motion.path,
+      ...motionSpecs,
       samples: browser.motionSampleCount,
     },
     contrast: {
@@ -2611,7 +2715,7 @@ function buildReport(
   };
   trackCheckReport({
     contrastGate: options.contrast,
-    motionGate: motion.kind !== "none" && !options.range,
+    motionGate: motionSpecs.enabled,
     captionZoneGate: options.captionZone !== undefined,
     frameCheckGate: options.frameCheck !== undefined,
     snapshotsGate: options.snapshots,
