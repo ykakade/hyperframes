@@ -10,7 +10,7 @@ import { collectMotionBlurDrafts, dropMotionBlurConsoleEcho } from "./checkMotio
 import { checkSnapshotDirectory } from "./checkSnapshotDirectory.js";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { Browser, Page } from "puppeteer-core";
 import {
   AUDIT_SEEK_OPTIONS,
@@ -131,6 +131,7 @@ import type {
   RotationSample,
   RunAuditGrid,
   SeekClock,
+  SoundClip,
   OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
@@ -1473,6 +1474,18 @@ export function createPageDriver(
   const framesDiffer = createFrameComparer();
   let at = 0;
   let missingFrame = false;
+  const seekTo = async (time: number, screenshotFollows?: boolean): Promise<void> => {
+    at = time;
+    clock.at(time);
+    const before = sampleLog?.drafts.length ?? 0;
+    await seekCompositionTimeline(
+      page,
+      time,
+      screenshotFollows ? SCREENSHOT_SEEK_OPTIONS : AUDIT_SEEK_OPTIONS,
+    );
+    missingFrame =
+      sampleLog?.drafts.slice(before).some((draft) => draft.code === "video_frame_unread") ?? false;
+  };
   type PageOperations = Omit<CheckAuditDriver, "restoredFrame" | "framesDiffer">;
   const sampling = failWhenPageDies<PageOperations>(page, {
     initialize: async (contrast) => {
@@ -1494,19 +1507,7 @@ export function createPageDriver(
     getCanvas: () =>
       page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })),
     findAmbiguousSelectors: (selectors) => findAmbiguousSelectors(page, selectors),
-    seek: async (time, screenshotFollows) => {
-      at = time;
-      clock.at(time);
-      const before = sampleLog?.drafts.length ?? 0;
-      await seekCompositionTimeline(
-        page,
-        time,
-        screenshotFollows ? SCREENSHOT_SEEK_OPTIONS : AUDIT_SEEK_OPTIONS,
-      );
-      missingFrame =
-        sampleLog?.drafts.slice(before).some((draft) => draft.code === "video_frame_unread") ??
-        false;
-    },
+    seek: seekTo,
     seekGeometry: async (time, { draws = false } = {}) => {
       clock.at(time);
       const options = draws
@@ -1558,6 +1559,19 @@ export function createPageDriver(
       return frames;
     },
     collectCraftFilm: () => collectCraftFilm(page),
+    ...(projectDir === undefined
+      ? {}
+      : { collectSoundClips: () => collectSoundClips(page, projectDir) }),
+    captureWithoutOverlays: async (time) => {
+      await page.evaluate(setOverlaysHiddenInPage, true);
+      try {
+        await seekTo(time, true);
+        const frame = await held.shoot(page, time, () => captureFrame(page));
+        return missingFrame || held.missedAt(time) ? undefined : frame;
+      } finally {
+        await page.evaluate(setOverlaysHiddenInPage, false);
+      }
+    },
     stageLook: async (capture, onlyStage) => {
       if (missingFrame) return "unavailable";
       const color = rgbaValue(
@@ -1613,6 +1627,47 @@ async function collectCraftFilm(page: Page): Promise<CraftFilm> {
     soundSources: numberValue(record, "soundSources") ?? 0,
     blankAllowed: booleanValue(record, "blankAllowed") ?? true,
   };
+}
+
+async function collectSoundClips(page: Page, projectDir: string): Promise<SoundClip[]> {
+  const raw: unknown = await page.evaluate(() => {
+    const clips = Reflect.get(window, "__hyperframesSoundClips");
+    return typeof clips === "function" ? Reflect.apply(clips, window, []) : [];
+  });
+  return Array.isArray(raw)
+    ? raw.flatMap((value) => parseSoundClip(value, page.url(), projectDir))
+    : [];
+}
+
+function parseSoundClip(value: unknown, pageUrl: string, projectDir: string): SoundClip[] {
+  if (!isRecord(value)) return [];
+  const strings = requiredStrings(value, ["id", "selector", "sourceFile", "src"]);
+  const numbers = requiredNumbers(value, ["start", "mediaStart", "rate"]);
+  const absolutePath = strings && servedProjectFile(strings.src, pageUrl, projectDir);
+  if (!strings || !numbers || !absolutePath || numbers.rate <= 0) return [];
+  const { id, selector, sourceFile } = strings;
+  const duration = numberValue(value, "duration") ?? Number.POSITIVE_INFINITY;
+  const projectPath = relative(projectDir, absolutePath).replaceAll("\\", "/");
+  return [{ id, selector, sourceFile, absolutePath, projectPath, ...numbers, duration }];
+}
+
+// Opacity, not visibility: the runtime writes `visibility: visible` on clips, which would show through a hidden host.
+function setOverlaysHiddenInPage(hidden: boolean): void {
+  const id = "__hyperframes-overlays-hidden";
+  document.getElementById(id)?.remove();
+  if (!hidden) return;
+  const overlays = [
+    "[data-layout-ignore]",
+    "[data-layout-check='ignore']",
+    "[data-track-kind='captions' i]",
+    "[data-composition-id='captions']",
+    ".caption-layer",
+    "#caption-stage",
+  ];
+  const style = document.createElement("style");
+  style.id = id;
+  style.textContent = `[data-composition-id] :is(${overlays.join(",")}) { opacity: 0 !important; transition: none !important; }`;
+  document.head.append(style);
 }
 
 const CRAFT_PART_NUMBERS = ["key", "block", "opacity", "fontPx"] as const;

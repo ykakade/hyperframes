@@ -4405,6 +4405,27 @@
     return { soundSources, blankAllowed: !!document.querySelector("[data-layout-allow-blank]") };
   };
 
+  // Every audible <audio> clip on the film's clock. A looped one plays under the scene, not on a moment of it.
+  window.__hyperframesSoundClips = function collectSoundClips() {
+    const clips = window.__clipManifest?.clips ?? [];
+    return clips.flatMap((clip) => {
+      const audio = clip.kind === "audio" && clip.domId && document.getElementById(clip.domId);
+      if (!audio || audio.matches("[muted], [loop], [data-volume='0']")) return [];
+      if (audio.closest("[data-layout-ignore]")) return [];
+      return [
+        {
+          ...craftAnchor(audio),
+          id: clip.domId,
+          src: clip.assetUrl,
+          start: clip.start,
+          duration: clip.duration,
+          mediaStart: clip.playbackStart,
+          rate: clip.playbackRate,
+        },
+      ];
+    });
+  };
+
   // The frozen-sweep fingerprint (window.__hyperframesLayoutGeometry, #U10 in
   // checkPipeline.ts) lives in motion-signature.browser.js, the single owner
   // of "what counts as motion" shared with motion-sample.browser.js's

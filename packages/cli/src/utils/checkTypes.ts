@@ -296,6 +296,18 @@ export interface CraftFilm {
   blankAllowed: boolean;
 }
 
+export interface SoundClip {
+  id: string;
+  selector: string;
+  sourceFile: string;
+  absolutePath: string;
+  projectPath: string;
+  start: number;
+  duration: number;
+  mediaStart: number;
+  rate: number;
+}
+
 export type MotionSpecResolution =
   | { kind: "none" }
   | { kind: "valid"; path: string; spec: MotionSpec }
@@ -360,6 +372,8 @@ export interface CheckAuditDriver {
   collectCraftFrame?(time: number): Promise<CraftFrame>;
   collectLeadingCraftFrames?(times: number[]): Promise<CraftFrame[]>;
   collectCraftFilm?(): Promise<CraftFilm>;
+  collectSoundClips?(): Promise<SoundClip[]>;
+  captureWithoutOverlays?(time: number): Promise<string | undefined>;
   stageLook?(
     captureOnceColourIsRead: () => Promise<string>,
     onlyStage?: boolean,

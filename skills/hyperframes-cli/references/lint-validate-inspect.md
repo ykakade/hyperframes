@@ -54,6 +54,7 @@ Run it as `npx hyperframes check`, never through `npm run`: a tool timeout's SIG
   - `first_frame_empty`: frame 0 paints nothing but the background (no text, image, video, canvas or svg), or an opaque element covers every other clip and the message names it; it is the thumbnail on social players.
   - `film_silent`: a film over 15 s with no unmuted `<audio>` or audible `<video>`.
   - `blank_span`: nothing visible for 0.5 s or more between two hard cuts, with its time range. A blank that opens or ends the film, sits beside a fade, or shows a card, a cover or content moved off the canvas is exempt.
+  - `sound_without_action`: a short sound effect (named by its id or path) with no visible change from 0.2 s before it starts to 0.2 s after its first strong transient. Captions and `data-layout-ignore` elements do not count as the action. Risers, ambience, loops and sounds over 3 s are exempt; put `data-layout-ignore` on the `<audio>` for a sound meant to be heard on its own.
 - **Audio**: the clips the render mixes, in the report's `audio` section. It runs even when lint stops the browser pass. Remote sources are not fetched.
   - `audio_source_unreadable` (error): the file cannot be read as audio, so the render's mix fails and the render stops. Point `src` at a file with an audio track, or re-export it.
   - `audio_source_rejected` (error): the file has no sound that render can read (an image, or a track ffmpeg cannot decode), so render stops before it starts. Point `src` at a file with audio, or add `muted` to a `<video>`.

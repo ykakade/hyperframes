@@ -72,6 +72,7 @@ import {
   type MotionAssertion,
 } from "./motionSpec.js";
 import type { StageProbe } from "./blankSpan.js";
+import { detectSoundsWithoutAction } from "./soundWithoutAction.js";
 import { verifyHolds } from "./verifyHolds.js";
 import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
 import { inspectHdrAutoPromotion, remoteMediaNotInspected } from "./hdrPromotion.js";
@@ -1692,6 +1693,17 @@ function stageProbe(driver: CheckAuditDriver): StageProbe | undefined {
   };
 }
 
+async function addSoundFindings(
+  craft: CraftResult,
+  driver: CheckAuditDriver,
+  duration: number,
+  neverMoves: boolean,
+): Promise<void> {
+  if (!craft.enabled || neverMoves) return;
+  const sounds = await detectSoundsWithoutAction(driver, duration);
+  craft.findings = [...craft.findings, ...sounds].sort((a, b) => a.time - b.time);
+}
+
 function disabledCraft(): CraftResult {
   return { enabled: false, step: 0, samples: 0, findings: [] };
 }
@@ -2007,6 +2019,7 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
+  await addSoundFindings(craft, analysing, grid.duration, noTimeline || sweepFindings.length > 0);
   if (options.components?.length) {
     await matchToComponents(
       driver,

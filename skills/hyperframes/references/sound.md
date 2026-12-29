@@ -23,7 +23,7 @@ With no music source (no `heygen` sign-in and no local model), deliver silent an
 
 ## 4. Effects
 
-Few and exact: every effect has a cause on screen, and too many read as a template.
+Few and exact: every effect has a cause on screen (`check` warns `sound_without_action` when nothing changes with it), and too many read as a template.
 
 | Sound             | Only on                                        |
 | ----------------- | ---------------------------------------------- |

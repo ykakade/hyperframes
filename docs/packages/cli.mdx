@@ -1809,6 +1809,7 @@ edges re-measured to about 0.01 s, and skipped for a `--range` check.
 | `first_frame_empty` | Frame 0 paints nothing but the background (no text, image, video, canvas or SVG), or an opaque element covers every other clip and is named. The first frame is the thumbnail on social players.                                                                      |
 | `film_silent`       | A film longer than 15 s has no unmuted `<audio>` and no `<video>` with sound.                                                                                                                             |
 | `blank_span`        | Nothing is visible for 0.5 s or more between two hard cuts: content at full opacity just before and after, and every sample in between renders only the stage colour with nothing under the root rendered, even off the canvas. |
+| `sound_without_action` | A short sound effect plays and nothing on screen changes from 0.2 s before it starts to 0.2 s after its first strong transient. |
 
 Captions-track text (`data-track-kind="captions"`) and `data-layout-ignore`
 text are exempt from the text rules. `dead_stretch` never counts the film's
@@ -1829,6 +1830,16 @@ differs on replay, `hold_unverified` asks for a preview check at info level.
 (any rendered background), content moved off the canvas, or a stage with no opaque
 background colour. Mark a deliberate blank between two cuts with
 `data-layout-allow-blank` on any element.
+
+`sound_without_action` compares rendered frames with captions and
+`data-layout-ignore` elements hidden, so moving grain or a caption that changes on
+the same word does not count as the action. It reads the sound effect from the
+`<audio>` id and file path (a file under an `sfx` folder, or a name such as
+`whoosh`, `click`, `pop` or `chime`) and looks at the first 60 in a film. It skips
+sounds longer than 3 s, risers, ambience, looped or muted clips, remote files, a
+sound in the first 0.2 s, and films declared `data-no-timeline`. Any other
+continuous motion on screen, such as a playing video, keeps it quiet. Put
+`data-layout-ignore` on the `<audio>` for a sound that should be heard on its own.
 
 #### Audio findings
 
